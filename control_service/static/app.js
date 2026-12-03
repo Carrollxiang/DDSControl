@@ -220,11 +220,12 @@ function renderProfiles() {
     if (query && !cells.join(" ").toLowerCase().includes(query)) continue;
 
     const dis = ready ? "" : " disabled";
-    rows.push(`<tr data-profile="${i}">
-      <td class="profile-id"><strong>${i}</strong><small>0x${(0x0E + i).toString(16).toUpperCase()}</small></td>
-      <td><input data-key="freq" type="text" inputmode="decimal" autocomplete="off" value="${cells[0]}" placeholder="—"${dis}></td>
-      <td><input data-key="phase" type="text" inputmode="decimal" autocomplete="off" value="${cells[1]}" placeholder="—"${dis}></td>
-      <td><input data-key="amp" type="text" inputmode="decimal" autocomplete="off" value="${cells[2]}" placeholder="—"${dis}></td>
+    const selected = Number(dev.active_profile ?? 0) === i;
+    rows.push(`<tr data-profile="${i}" class="${selected ? "active" : ""}">
+      <td class="profile-id"><strong>P${String(i).padStart(2, "0")}</strong>${selected ? '<span class="active-tag">当前</span>' : ""}<small>0x${(0x0E + i).toString(16).toUpperCase()}</small></td>
+      <td><input data-key="freq" aria-label="Profile ${i} 频率 MHz" type="text" inputmode="decimal" autocomplete="off" value="${cells[0]}" placeholder="—"${dis}></td>
+      <td><input data-key="phase" aria-label="Profile ${i} 相位 π" type="text" inputmode="decimal" autocomplete="off" value="${cells[1]}" placeholder="—"${dis}></td>
+      <td><input data-key="amp" aria-label="Profile ${i} 幅度" type="text" inputmode="decimal" autocomplete="off" value="${cells[2]}" placeholder="—"${dis}></td>
       </tr>`);
   }
   ui.profileRows.innerHTML = rows.join("");
