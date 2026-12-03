@@ -8,7 +8,7 @@ HTTP API:
     POST /api/config/select        body: {"name": "..."}
     POST /api/configs              body: {"name": "..."} + ?overwrite=true 确认覆盖
     POST /api/devices/{id}/parameters:batch
-                                   body: {"baseRevision": int, "parameters": {...}}
+                                   body: {"baseDeviceRevision": int, "parameters": {...}}
                                          + "force": true 忽略冲突
     POST /api/devices/{id}/outputs:clear
     WS   /ws                       状态推送
@@ -79,7 +79,7 @@ class BaseHandler(tornado.web.RequestHandler):
 
     def write_error_json(self, e: CommandError) -> None:
         self.write_json(
-            {"ok": False, "error": e.message, "code": e.code},
+            {"ok": False, "error": e.message, "code": e.code, **e.details},
             status=error_status(e))
 
     def read_json_body(self) -> Any:
@@ -141,22 +141,19 @@ class ParametersBatchHandler(BaseHandler):
             parameters = body.get("parameters")
             if not isinstance(parameters, dict):
                 raise CommandError("缺少 parameters 对象", "invalid_parameter")
-            base_revision = body.get("baseRevision")
+            if "baseRevision" in body:
+                raise CommandError("baseRevision 已移除，请使用 baseDeviceRevision", "invalid_parameter")
+            base_revision = body.get("baseDeviceRevision")
             if base_revision is None:
-                raise CommandError("缺少 baseRevision", "invalid_parameter")
-            if isinstance(base_revision, bool) or not isinstance(base_revision, int):
-                raise CommandError("baseRevision 必须是整数", "invalid_parameter")
+                raise CommandError("缺少 baseDeviceRevision", "invalid_parameter")
+            if (isinstance(base_revision, bool) or not isinstance(base_revision, int)
+                    or base_revision < 0):
+                raise CommandError("baseDeviceRevision 必须是非负整数", "invalid_parameter")
             force = bool(body.get("force"))
-            # 预检查快速失败（提示性）；权威冲突检查在 worker 执行时（expected_revision）
-            if not force:
-                snap = self.hub.get_state_snapshot()
-                if snap["revision"] != base_revision:
-                    raise CommandError(
-                        "版本冲突：当前 revision=%d，编辑基准=%d"
-                        % (snap["revision"], base_revision), "conflict")
+            # 权威检查只在 worker 中进行，避免 HTTP 与 worker 的校验规则分叉。
             result = await self._submit(Command(
                 op="apply_parameters", device_id=device_id, payload=parameters,
-                expected_revision=None if force else base_revision))
+                expected_device_revision=None if force else base_revision))
             self.write_json(result)
         except CommandError as e:
             self.write_error_json(e)

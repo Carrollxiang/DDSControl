@@ -13,9 +13,27 @@ const THROTTLE_MS = 100;   // 方向键提交节流窗口（对应约 10Hz 上�
 let state = null;
 let currentDevice = null;
 
-// 即时提交状态：key `${deviceId}:${idx}:${key}` -> {timer, pending, inFlight}
-// 同一字段同一时刻至多一个 in-flight 请求，期间的新值合并后在下一次提交。
-const submitState = new Map();
+let connected = false;
+let connectionGeneration = 0;
+const editor = typeof DeviceEditor !== "undefined" ? new DeviceEditor({
+  getVersion: id => state?.device_revisions?.[id],
+  send: async draft => {
+    if (!connected) throw new Error("连接已断开，输入已保留");
+    const generation = connectionGeneration;
+    const value = draft.idx === null ? draft.raw : Number(draft.raw);
+    if (draft.idx !== null && (String(draft.raw).trim() === "" || !Number.isFinite(value))) {
+      throw new Error("请输入有限数字");
+    }
+    const payload = draft.idx === null ? { [draft.key]: value }
+      : profilesPayload(draft.idx, { [draft.key]: value });
+    const result = await submitFieldValue(draft.deviceId, payload, draft.base);
+    if (generation !== connectionGeneration) throw new Error("连接已变更，请确认当前值后重试");
+    acceptDeviceResult(result);
+    return result;
+  },
+  onChange: () => render(),
+  onError: (error, id) => showMessage(`设备 ${id} 提交失败：${error.message}。输入已保留，可重试或放弃。`, true),
+}) : null;
 
 // ---------------- 按位调节（LabVIEW 式） ----------------
 
@@ -119,19 +137,45 @@ async function api(path, options = {}) {
 
 // ---------------- 状态接收 ----------------
 
-function acceptSnapshot(next) {
-  if (state && next.revision < state.revision) return;
-  state = next;
+// WebSocket 内消息有序；HTTP 回包仅合并 DDS 数据，不回滚服务状态。
+function acceptSnapshot(next, replace = false, serviceState = true) {
+  if (!state || replace) state = next;
+  else {
+    const devices = { ...state.devices };
+    const versions = { ...state.device_revisions };
+    for (const [id, dev] of Object.entries(next.devices || {})) {
+      if (!(id in versions) || next.device_revisions[id] >= versions[id]) {
+        devices[id] = dev;
+        versions[id] = next.device_revisions[id];
+      }
+    }
+    state = { ...(serviceState ? next : state), devices, device_revisions: versions };
+  }
   render();
+}
+
+function acceptDeviceResult(result) {
+  const id = result.device_id;
+  if (!state || result.device_revision < state.device_revisions[id]) return;
+  state.devices[id] = result.parameters;
+  state.device_revisions[id] = result.device_revision;
+}
+
+function editable() { return connected && ["ready", "applying"].includes(state?.status); }
+function escapeHTML(value) {
+  return String(value).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function displayedValue(id, idx, key, applied) {
+  const d = editor?.get(id, idx, key);
+  return d ? d.raw : applied;
 }
 
 // ---------------- 渲染 ----------------
 
 function render() {
-  if (!state) return;
-  ui.status.textContent = state.status;
+  if (!state || !ui) return;
+  ui.status.textContent = connected ? state.status : "连接中";
   ui.statusDot.className = `status-dot ${state.status}`;
-  ui.revision.textContent = state.revision;
   renderService(ui.webEndpoint, state.services?.web);
   renderService(ui.rpycEndpoint, state.services?.rpyc);
   renderClock(state.services);
@@ -146,6 +190,15 @@ function render() {
     return `<option value="${id}" ${id === currentDevice ? "selected" : ""}>${label}</option>`;
   }).join("");
 
+  ui.deviceRevision.textContent = state.device_revisions[currentDevice] ?? "—";
+  const q = editor.queue(currentDevice);
+  const drafts = [...editor.drafts.values()].filter(d => d.deviceId === currentDevice);
+  ui.draftStatus.textContent = !drafts.length ? "" : q.blocked ? "输入已保留，等待确认重试"
+    : q.running ? "提交中" : "有未提交输入";
+  ui.retryDrafts.hidden = !q.blocked || !drafts.length;
+  ui.retryDrafts.disabled = !editable() || q.running;
+  ui.discardDrafts.hidden = !drafts.length;
+  ui.discardDrafts.disabled = q.running;
   renderDeviceFields();
   renderProfiles();
 }
@@ -180,12 +233,12 @@ function valueOf(deviceId, path) {
 
 function renderDeviceFields() {
   if (!state || !currentDevice) return;
-  const ready = state.status === "ready";
-  ui.devName.value = valueOf(currentDevice, ["name"]) || "";
-  ui.devProfile.value = String(valueOf(currentDevice, ["active_profile"]) ?? 0);
-  ui.devAsf.checked = !!valueOf(currentDevice, ["enable_profile_asf"]);
-  ui.devSine.checked = !!valueOf(currentDevice, ["enable_sine_out"]);
-  // 服务未就绪时禁止编辑（避免排队期间误提交）
+  const ready = editable();
+  ui.devName.value = displayedValue(currentDevice, null, "name", valueOf(currentDevice, ["name"]) || "");
+  ui.devProfile.value = String(displayedValue(currentDevice, null, "active_profile", valueOf(currentDevice, ["active_profile"]) ?? 0));
+  ui.devAsf.checked = !!displayedValue(currentDevice, null, "enable_profile_asf", valueOf(currentDevice, ["enable_profile_asf"]));
+  ui.devSine.checked = !!displayedValue(currentDevice, null, "enable_sine_out", valueOf(currentDevice, ["enable_sine_out"]));
+  // applying 时仍可编辑；写入继续由硬件 worker 串行处理。
   ui.devName.disabled = !ready;
   ui.devProfile.disabled = !ready;
   ui.devAsf.disabled = !ready;
@@ -196,7 +249,7 @@ function renderProfiles() {
   const dev = state?.devices?.[currentDevice];
   if (!dev) { ui.profileRows.innerHTML = ""; return; }
   const query = ui.search.value.trim().toLowerCase();
-  const ready = state.status === "ready";
+  const ready = editable();
 
   // 记录当前聚焦的 profile 输入框（重建 DOM 会销毁原元素，需恢复焦点与光标）
   const active = document.activeElement;
@@ -208,6 +261,7 @@ function renderProfiles() {
         idx: Number(row.dataset.profile),
         key: active.dataset.key,
         caret: active.selectionStart,
+        end: active.selectionEnd,
       };
     }
   }
@@ -216,7 +270,7 @@ function renderProfiles() {
   for (let i = 0; i < PROFILE_COUNT; i++) {
     const values = {};
     for (const key of PROFILE_KEYS) values[key] = valueOf(currentDevice, ["profiles", i, key]);
-    const cells = [fmt(values.freq), fmt(values.phase), fmt(values.amp)];
+    const cells = PROFILE_KEYS.map(key => escapeHTML(displayedValue(currentDevice, i, key, fmt(values[key]))));
     if (query && !cells.join(" ").toLowerCase().includes(query)) continue;
 
     const dis = ready ? "" : " disabled";
@@ -232,6 +286,14 @@ function renderProfiles() {
 
   ui.profileRows.querySelectorAll("input").forEach(input => {
     input.addEventListener("keydown", onProfileKeydown);
+    input.addEventListener("input", () => {
+      editor.edit(currentDevice, Number(input.closest("tr").dataset.profile), input.dataset.key, input.value);
+      ui.draftStatus.textContent = "有未提交输入";
+      ui.discardDrafts.hidden = false;
+    });
+    const d = editor.get(currentDevice, Number(input.closest("tr").dataset.profile), input.dataset.key);
+    input.title = d ? (d.status === "conflict" ? "版本冲突：输入已保留，请确认重试或放弃" : "本地输入，尚未确认写入") : "";
+    input.classList.toggle("draft", !!d);
   });
 
   // 恢复焦点与光标位置（若对应输入框仍存在）
@@ -242,7 +304,7 @@ function renderProfiles() {
       target.focus();
       const caret = savedFocus.caret;
       if (caret != null && caret <= target.value.length) {
-        target.setSelectionRange(caret, caret);
+        target.setSelectionRange(caret, savedFocus.end ?? caret);
       }
     }
   }
@@ -264,14 +326,18 @@ function profilesPayload(idx, fields) {
 }
 
 // 提交一个字段（payload 为 parameters 对象）；409 冲突时先刷新本地状态再抛错
-async function submitFieldValue(deviceId, payload) {
-  const body = { baseRevision: state.revision, parameters: payload };
+async function submitFieldValue(deviceId, payload, base) {
+  const generation = connectionGeneration;
+  const body = { baseDeviceRevision: base, parameters: payload };
   try {
     return await api(`/api/devices/${encodeURIComponent(deviceId)}/parameters:batch`,
       { method: "POST", body: JSON.stringify(body) });
   } catch (error) {
     if (error.conflict) {
-      try { acceptSnapshot(await api("/api/state")); } catch (e) { /* 刷新失败忽略 */ }
+      try {
+        const next = await api("/api/state");
+        if (generation === connectionGeneration && connected) acceptSnapshot(next, false, false);
+      } catch (e) { /* 保留草稿，等待下次状态推送 */ }
     }
     throw error;
   }
@@ -303,47 +369,20 @@ function onProfileKeydown(event) {
     if (raw === "") { showMessage(`Profile ${idx} 的 ${key} 为空，未提交。`, true); return; }
     const value = Number(raw);
     if (!Number.isFinite(value)) { showMessage(`Profile ${idx} 的 ${key} 必须是有限数字。`, true); return; }
-    submitImmediate(currentDevice, idx, key, value);
+    submitImmediate(currentDevice, idx, key, raw);
   }
 }
 
-// 方向键调节的节流合并：同一字段同一时刻至多一个 in-flight，
-// 窗口（THROTTLE_MS）内多次按键合并为最后一次值，上限约 10Hz。
+// 同一 DDS 的写入串行化；方向键保持 100 ms 合并窗口。
 function scheduleProfileSubmit(deviceId, idx, key, value) {
-  const k = `${deviceId}:${idx}:${key}`;
-  let st = submitState.get(k);
-  if (!st) { st = { timer: null, pending: null, inFlight: false }; submitState.set(k, st); }
-  st.pending = value;
-  if (st.inFlight) return;   // 等当前请求结束后提交最新值
-  if (st.timer) return;      // 已有合并窗口，仅更新 pending
-  st.timer = setTimeout(() => { st.timer = null; flushProfileSubmit(k); }, THROTTLE_MS);
+  editor.edit(deviceId, idx, key, value);
+  editor.submit(deviceId, idx, key, THROTTLE_MS);
 }
 
-async function flushProfileSubmit(k) {
-  const st = submitState.get(k);
-  if (!st || st.inFlight || st.pending === null) return;
-  const value = st.pending;
-  st.pending = null;
-  st.inFlight = true;
-  try {
-    const [deviceId, idx, key] = k.split(":");
-    await submitFieldValue(deviceId, profilesPayload(Number(idx), { [key]: Number(value) }));
-  } catch (error) {
-    showMessage(`Profile ${k} 提交失败：${error.message}`, true);
-  } finally {
-    st.inFlight = false;
-    if (st.pending !== null) flushProfileSubmit(k);  // 继续提交窗口内新值
-  }
-}
-
-// Enter / 设备级字段：立即提交（不走节流）
-async function submitImmediate(deviceId, idx, key, value) {
-  const payload = idx === null ? { [key]: value } : profilesPayload(idx, { [key]: value });
-  try {
-    await submitFieldValue(deviceId, payload);
-  } catch (error) {
-    showMessage(`${key} 提交失败：${error.message}`, true);
-  }
+function submitImmediate(deviceId, idx, key, value) {
+  const existing = editor.get(deviceId, idx, key);
+  if (!existing || existing.raw !== value) editor.edit(deviceId, idx, key, value);
+  editor.submit(deviceId, idx, key);
 }
 
 // ---------------- 清除输出 ----------------
@@ -354,7 +393,7 @@ async function clearOutputs() {
   try {
     await api(`/api/devices/${encodeURIComponent(currentDevice)}/outputs:clear`, { method: "POST", body: "{}" });
     showMessage("输出已清除。");
-    acceptSnapshot(await api("/api/state"));
+    acceptSnapshot(await api("/api/state"), false, false);
   } catch (error) { showMessage(error.message, true); }
 }
 
@@ -373,7 +412,7 @@ async function selectConfig() {
   try {
     await api("/api/config/select", { method: "POST", body: JSON.stringify({ name }) });
     showMessage(`已加载 ${name}。`);
-    acceptSnapshot(await api("/api/state"));
+    acceptSnapshot(await api("/api/state"), false, false);
     await loadConfigs(name);
   } catch (error) { showMessage(error.message, true); }
 }
@@ -397,22 +436,45 @@ async function saveCurrentConfig(overwrite = false) {
 
 function connectWS() {
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  let first = true;
   ws.onmessage = event => {
     let message;
     try { message = JSON.parse(event.data); } catch (e) { return; }
-    acceptSnapshot(message);
+    connected = true;
+    // 新连接第一条就是完整快照，允许服务重启后设备版本归零。
+    acceptSnapshot(message, first);
+    first = false;
   };
-  ws.onclose = () => setTimeout(connectWS, 1000);
+  ws.onclose = () => {
+    connected = false;
+    connectionGeneration += 1;
+    editor.disconnect();
+    render();
+    setTimeout(connectWS, 1000);
+  };
 }
 
 // ---------------- 事件绑定 ----------------
 
 function bindEvents() {
   ui.deviceSelect.addEventListener("change", () => { currentDevice = ui.deviceSelect.value; render(); });
+  ui.devName.addEventListener("input", e => editor.edit(currentDevice, null, "name", e.target.value));
   ui.devName.addEventListener("change", e => submitImmediate(currentDevice, null, "name", e.target.value));
   ui.devProfile.addEventListener("change", e => submitImmediate(currentDevice, null, "active_profile", Number(e.target.value)));
   ui.devAsf.addEventListener("change", e => submitImmediate(currentDevice, null, "enable_profile_asf", e.target.checked));
   ui.devSine.addEventListener("change", e => submitImmediate(currentDevice, null, "enable_sine_out", e.target.checked));
+  ui.retryDrafts.addEventListener("click", async () => {
+    try {
+      const generation = connectionGeneration;
+      const deviceId = currentDevice;
+      const snapshot = await api("/api/state");
+      if (!connected || generation !== connectionGeneration) return;
+      acceptSnapshot(snapshot, false, false);
+      showMessage("");
+      await editor.retry(deviceId);
+    } catch (error) { showMessage(error.message, true); }
+  });
+  ui.discardDrafts.addEventListener("click", () => { editor.discard(currentDevice); showMessage(""); });
   ui.search.addEventListener("input", renderProfiles);
   ui.clearOutputs.addEventListener("click", clearOutputs);
   ui.loadConfig.addEventListener("click", selectConfig);
@@ -423,9 +485,7 @@ function bindEvents() {
 function init() {
   ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(el => [el.id, el]));
   bindEvents();
-  Promise.all([api("/api/state"), loadConfigs()])
-    .then(([snapshot]) => acceptSnapshot(snapshot))
-    .catch(e => showMessage(e.message, true));
+  loadConfigs().catch(e => showMessage(e.message, true));
   connectWS();
 }
 

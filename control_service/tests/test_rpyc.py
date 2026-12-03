@@ -78,7 +78,7 @@ class TestLegacyCompat:
             assert r is True
             snap = hub.get_state_snapshot()
             assert abs(snap["devices"]["0443"]["profiles"][1]["freq"] - 218.0) < 1e-6
-            assert snap["revision"] == 1
+            assert snap["device_revisions"]["0443"] == 1
         finally:
             conn.close()
 
@@ -122,7 +122,7 @@ class TestLegacyCompat:
             assert svc.adjust_amplitude(0x0443, 0, np.float64(-0.05)) is True
             snap = hub.get_state_snapshot()
             assert abs(snap["devices"]["0443"]["profiles"][0]["amp"] - 0.25) < 1e-9
-            assert snap["revision"] == 2
+            assert snap["device_revisions"]["0443"] == 2
         finally:
             conn.close()
 
@@ -154,7 +154,7 @@ class TestLegacyCompat:
             assert svc.set_phase(0x0443, 8, 0.1) is False
             assert svc.adjust_amplitude(0x0443, 9, 0.1) is False
             # 状态未被修改
-            assert hub.get_state_snapshot()["revision"] == 0
+            assert hub.get_state_snapshot()["device_revisions"]["0443"] == 0
         finally:
             conn.close()
 

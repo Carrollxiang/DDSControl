@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AD9910 Control</title>
-<link rel="stylesheet" href="/static/style.css?v=20261127">
+<link rel="stylesheet" href="/static/style.css?v=20261203">
 </head>
 <body>
 <header class="topbar">
@@ -14,7 +14,7 @@
     </div>
   </div>
   <div class="top-right">
-    <div class="status-card"><span id="statusDot" class="status-dot"></span><div><strong id="status">连接中</strong><small>revision <span id="revision">—</span></small></div></div>
+    <div class="status-card"><span id="statusDot" class="status-dot"></span><div><strong id="status">连接中</strong><small>当前 DDS 版本 <span id="deviceRevision">—</span></small></div></div>
     <div class="themes" aria-label="外观主题"><button type="button" data-theme="light" aria-pressed="true">浅色</button><button type="button" data-theme="dark" aria-pressed="false">深色</button></div>
   </div>
 </header>
@@ -48,6 +48,7 @@
         <div class="table-actions"><label class="search">搜索参数<input id="search" type="search" placeholder="搜索参数数值"></label><button id="clearOutputs" class="btn danger ghost">清除输出</button></div>
       </div>
       <div id="message" class="message" role="status" aria-live="polite" hidden></div>
+      <div class="draft-actions"><span id="draftStatus" role="status"></span> <button id="retryDrafts" class="btn secondary" type="button" hidden>按最新版本重试待提交项</button> <button id="discardDrafts" class="btn secondary" type="button" hidden>放弃当前 DDS 输入</button></div>
       <div class="table-scroll"><table><thead><tr><th>Profile</th><th>频率 / MHz</th><th>相位 / π</th><th>幅度 (0~1)</th></tr></thead><tbody id="profileRows"></tbody></table></div>
       <div class="table-footer"><span><kbd>↑</kbd> <kbd>↓</kbd> 按光标所在位调节，自动生效 · <kbd>Enter</kbd> 提交输入值</span></div>
     </section>
@@ -55,7 +56,9 @@
   <p class="shutdown-warning"><strong>输出提示</strong>　关闭页面或正常退出服务不会关闭设备输出；需要停光时请先执行“清除输出”。</p>
   <div class="footer-line"><span>AD9910 CONTROL WORKBENCH</span><span>HOST APPLIED STATE</span></div>
 </main>
+
 <script src="/static/theme.js?v=20261127"></script>
-<script src="/static/app.js?v=20261127"></script>
+<script src="/static/editor.js?v=20261203"></script>
+<script src="/static/app.js?v=20261203"></script>
 </body>
 </html>

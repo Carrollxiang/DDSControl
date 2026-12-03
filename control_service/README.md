@@ -20,9 +20,10 @@ RPyC client -------> RPyC 服务线程 ---> ControlHub ----> FIFO 队列
 - 只有一个 worker 线程持有并访问设备连接。
 - 查询直接读取线程安全的状态快照（`applied state`，标注 `host_applied`，
   不是硬件回读）。
-- 每个成功命令只提交一次状态并递增全局 `revision`；参数校验失败、硬件失败
-  不产生虚假状态。
-- 页面编辑使用基准 `baseRevision` 检测冲突，可确认后强制覆盖。
+- 每个成功写命令只提交一次状态，仅递增受影响 DDS 的 `device_revisions[id]`；
+  参数校验失败、版本冲突、硬件失败不提交成功版本。没有全局 revision。
+- 页面编辑使用目标 DDS 的 `baseDeviceRevision` 检测冲突；不同 DDS 互不影响。
+  同一 DDS 的所有 profile 与设备设置共用一个版本，仍可能发生真实冲突。
 
 ## 快速启动
 
@@ -45,7 +46,8 @@ python -m devices.generators.adiclockevals.control_service.app \
 可连接 IP/主机名及端口，仍按服务状态快照计算（通配监听地址使用浏览器当前主机名）。
 右上角可切换暖灰浅色与石墨深色，切换仅影响外观，刷新后恢复浅色。
 配置加载、保存与覆盖确认、搜索数值、Enter 提交、方向键按位调节及约 10 Hz 合并、
-清除输出确认、状态推送和未就绪时禁用编辑均沿用原有控制逻辑。
+清除输出确认和状态推送继续保留。ready/applying 时可编辑，硬件访问仍串行执行；
+断线、故障或停止时禁止编辑。未提交输入跨推送和设备切换保存。
 页面显示的是 host applied state，不代表硬件回读或 RF 实测。
 
 ### 命令行参数
@@ -67,16 +69,34 @@ python -m devices.generators.adiclockevals.control_service.app \
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/state` | 状态快照（status/revision/services/devices/last_error） |
+| `GET /api/state` | 状态快照（status/device_revisions/services/devices/last_error） |
 | `GET /api/configs` | 现有配置名列表 |
 | `POST /api/config/select` | `{"name": "..."}` 加载配置 |
 | `POST /api/configs` | `{"name": "..."}` 保存**当前 applied state** 为配置；`?overwrite=true` 或 body `overwrite:true` 二次确认覆盖 |
-| `POST /api/devices/{id}/parameters:batch` | `{"baseRevision": n, "parameters": {...}}` 批量应用参数；`force:true` 忽略冲突 |
+| `POST /api/devices/{id}/parameters:batch` | `{"baseDeviceRevision": n, "parameters": {...}}` 批量应用参数；`force:true` 忽略冲突 |
 | `POST /api/devices/{id}/outputs:clear` | 清除输出（所有 profile 幅度置 0，频率/相位保留） |
 | `WS /ws` | 状态变更实时推送 |
 
 错误码：`400` 参数/格式错误；`409` 版本冲突、故障状态、文件已存在；
 `503` 命令队列满、服务未就绪；`500` 内部错误。
+
+### 设备版本与接口迁移
+
+状态中的 `device_revisions` 是 `{设备ID: 非负整数}`，启动时每台 DDS 为 0。
+参数写入（含相同值写入）或清输出成功后，仅目标 DDS +1；配置加载成功后，实际涉及且
+已枚举的 DDS 各 +1。保存配置不改变版本，版本不写入配置文件。
+
+参数写入成功回执包含 `device_id`、`device_revision` 和 `parameters`；版本冲突返回
+409，包含 `device_id`、`expected_device_revision`、`current_device_revision`。
+版本检查在唯一硬件 worker 中、硬件调用前执行。
+
+这是一次 Web API 变更：删除快照顶层 `revision`，旧请求字段 `baseRevision` 返回 400，
+请将调用方改为 `baseDeviceRevision` 并读取对应 DDS 的版本。既有 RPyC 写方法签名与
+返回约定保持不变，读取状态的客户端需适配新快照结构。更新后重启服务并刷新网页。
+
+WebSocket 连接内按接收顺序更新服务状态，DDS 数据按各自版本合并；HTTP 回包只合并
+设备数据，不覆盖服务状态。新连接首帧完整替换状态，允许服务重启后版本归零；断线
+保留本地输入、停止排队命令，重连后需用户明确重试结果未知或冲突的提交。
 
 ### 参数结构（`parameters`）
 
@@ -159,7 +179,7 @@ svc.clear_outputs("0443")                     # 清除输出
 - `device_id` 为小写 hex（USB 序列号）。
 - 只允许访问配置目录直属 `.json`；禁止绝对路径、`../`、符号链接。
 - 保存采用临时文件 + 原子替换；已存在默认 `409`，页面二次确认后覆盖。
-- 保存的是 **applied state**（不含页面暂存值），且不改变设备状态与 `revision`。
+- 保存的是 **applied state**（不含页面暂存值），且不改变设备状态与设备版本。
 - `fault` / `applying` / 状态不可信时拒绝保存。
 
 ### 旧 ini 导入
@@ -180,12 +200,16 @@ store.save(cfg, overwrite=False)
 
 原生 HTML/CSS/JavaScript，无构建工具。功能：
 
-- 服务状态 / revision / Web/RPyC 地址 / 当前配置
+- 服务状态 / 当前 DDS 版本 / Web/RPyC 地址 / 当前配置
 - 设备（板卡）切换、参数表格（8 profile × 频率/相位/幅度）、搜索过滤
 - 本地暂存编辑：数值显示最多 **6 位有效数字**，内部与提交保留完整浮点精度，
   只提交用户真正编辑的字段
-- 基准 revision 冲突检测：编辑期间状态变更 → 标记冲突 → 确认后强制覆盖
-- 批量应用 / 放弃暂存 / 清除输出
+- 基于编辑开始时的设备版本检测冲突；只提交编辑字段。同一 DDS 的网页请求顺序提交，
+  方向键在约 100 ms 窗口内合并。成功回执仅清除对应提交的草稿，保留期间新增的输入。
+- 冲突或失败后保留输入并停止该 DDS 的自动续发；“按最新版本重试待提交项”明确采用
+  最新设备版本再次检查提交（不使用 force）；也可放弃当前 DDS 输入，恢复已应用值。
+  仅键入而未按 Enter 的其他字段仍不会自动写入。
+- 清除输出
 - 配置加载、保存（二次确认覆盖）
 
 ## 时钟：REF_CLK 与 SYSCLK（重要）
@@ -247,7 +271,7 @@ node --check devices/generators/adiclockevals/control_service/static/app.js
 ```
 
 测试全部使用 `FakeDeviceManager`，无需真实硬件与 ADI DLL。
-覆盖：适配层/参数校验、ControlHub（FIFO、唯一 worker、revision、状态机、busy/fault）、
+覆盖：适配层/参数校验、ControlHub（FIFO、唯一 worker、设备版本、状态机、busy/fault）、
 RPyC（旧接口兼容/新接口/日志）、Web（HTTP/WS/错误码/静态资源）、
 配置管理（路径安全/原子写/覆盖/ini 导入）、端到端跨接口流程。
 
@@ -256,7 +280,7 @@ RPyC（旧接口兼容/新接口/日志）、Web（HTTP/WS/错误码/静态资�
 ```
 control_service/
   app.py            # 主入口（命令行参数、双服务启动、优雅退出）
-  hub.py            # ControlHub：FIFO + 唯一 worker + 状态快照 + revision + 状态机
+  hub.py            # ControlHub：FIFO + 唯一 worker + 状态快照 + 设备版本 + 状态机
   device_manager.py # DeviceManager（真实 AD9910 / Fake）与参数校验
   state.py          # applied state 快照（线程安全深拷贝）
   commands.py       # 命令模型
@@ -268,3 +292,13 @@ control_service/
   tests/            # pytest 测试套件
   docs/             # 问题复盘与设计决策（见 docs/README.md）
 ```
+
+### 本次并发编辑回归
+
+- `node control_service/tests/test_bump_at_caret.js`：光标按位调节。
+- `node control_service/tests/test_editor.js`：设备级串行、草稿、冲突、重试、断线与状态合并。
+- `control_service/tests/test_browser_editing.py`：Playwright Chromium + fake DDS，验证
+  跨设备连续更新时输入/焦点/选区保留、同设备冲突、重试、设备切换和重连。
+  未安装 Playwright 时该模块跳过；需要本地可用的 Chromium 浏览器。
+
+以上为离线软件验证，不能代替现场硬件验收。

@@ -69,7 +69,7 @@ class EndToEndTest(AsyncHTTPTestCase):
         conn.close()
         snap = self.get_json("/api/state")
         assert snap["devices"]["0443"]["profiles"][2]["freq"] == 150.0
-        assert snap["revision"] == 1
+        assert snap["device_revisions"]["0443"] == 1
 
     def test_save_config_then_rpyc_load(self):
         # 先通过 RPyC 修改
@@ -108,20 +108,32 @@ class EndToEndTest(AsyncHTTPTestCase):
         assert snap["devices"]["0443"]["name"] == "A"  # 配置中的值
         assert snap["active_config"] == "cfg2"
 
+    def test_rpyc_other_device_does_not_conflict_with_web(self):
+        conn, svc = self.rpyc()
+        try:
+            for i in range(10):
+                assert svc.set_frequency(0x0443, 0, 100.0 + i)
+            r = self.post_json("/api/devices/0422/parameters:batch", {
+                "baseDeviceRevision": 0, "parameters": {"name": "manual"}})
+            assert r.code == 200, r.body
+            assert self.get_json("/api/state")["device_revisions"] == {"0443": 10, "0422": 1}
+        finally:
+            conn.close()
+
     def test_cross_interface_revision_conflict(self):
         # RPyC 先修改（revision=1）
         conn, svc = self.rpyc()
         svc.update_parameters("0443", {"name": "rpyc"})
         conn.close()
-        # 页面用旧 baseRevision 提交 → 409
+        # 页面用旧 baseDeviceRevision 提交 → 409
         r = self.post_json("/api/devices/0443/parameters:batch", {
-            "baseRevision": 0, "parameters": {"name": "page"}})
+            "baseDeviceRevision": 0, "parameters": {"name": "page"}})
         assert r.code == 409
         body = json.loads(r.body)
         assert body["code"] == "conflict"
         # 强制覆盖成功
         r = self.post_json("/api/devices/0443/parameters:batch", {
-            "baseRevision": 0, "force": True, "parameters": {"name": "page"}})
+            "baseDeviceRevision": 0, "force": True, "parameters": {"name": "page"}})
         assert r.code == 200
         snap = self.get_json("/api/state")
         assert snap["devices"]["0443"]["name"] == "page"

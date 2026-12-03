@@ -23,7 +23,7 @@ class AppliedState:
     """整个服务的状态快照（可序列化为 JSON）。"""
 
     status: str = "starting"  # starting/ready/applying/fault/stopping
-    revision: int = 0
+    device_revisions: Dict[str, int] = field(default_factory=dict)
     state_valid: bool = True
     state_source: str = "host_applied"
     active_config: Optional[str] = None
@@ -35,7 +35,7 @@ class AppliedState:
         """返回可 JSON 序列化的字典副本（深拷贝语义由调用方保证）。"""
         return {
             "status": self.status,
-            "revision": self.revision,
+            "device_revisions": dict(self.device_revisions),
             "state_valid": self.state_valid,
             "state_source": self.state_source,
             "active_config": self.active_config,

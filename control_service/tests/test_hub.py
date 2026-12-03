@@ -100,7 +100,7 @@ def test_all_device_calls_happen_in_worker_thread():
     assert not errors
     assert len(dm.call_threads) == 20
     assert all(tid == worker_tid for tid in dm.call_threads)
-    assert h.get_state_snapshot()["revision"] == 20
+    assert h.get_state_snapshot()["device_revisions"] == {"0443": 10, "0422": 10}
     h.stop()
 
 
@@ -155,18 +155,19 @@ def test_fifo_order_strict():
     assert bdm.executed == ["first", "second", "third"]
     assert sorted(results) == [("ok", "first"), ("ok", "second"),
                                ("ok", "third")]
-    assert h.get_state_snapshot()["revision"] == 3
+    assert h.get_state_snapshot()["device_revisions"]["0443"] == 3
     h.stop()
 
 
 # ---------------- 状态提交与 revision ----------------
 
 def test_success_commits_state_once_and_bumps_revision(hub):
-    assert hub.get_state_snapshot()["revision"] == 0
+    assert "revision" not in hub.get_state_snapshot()
+    assert hub.get_state_snapshot()["device_revisions"]["0443"] == 0
     hub.submit(Command(op="apply_parameters", device_id="0443",
                        payload={"name": "A", "active_profile": 2}))
     snap = hub.get_state_snapshot()
-    assert snap["revision"] == 1
+    assert snap["device_revisions"]["0443"] == 1
     assert snap["devices"]["0443"]["name"] == "A"
     assert snap["devices"]["0443"]["active_profile"] == 2
     assert snap["status"] == "ready"
@@ -177,7 +178,7 @@ def test_failed_validation_does_not_commit(hub):
         hub.submit(Command(op="apply_parameters", device_id="0443",
                            payload={"active_profile": 9}))
     snap = hub.get_state_snapshot()
-    assert snap["revision"] == 0
+    assert snap["device_revisions"]["0443"] == 0
     assert snap["last_error"] is None
     assert snap["state_valid"] is True
 
@@ -187,7 +188,7 @@ def test_unknown_device_does_not_commit(hub):
         hub.submit(Command(op="apply_parameters", device_id="9999",
                            payload={"name": "x"}))
     assert ei.value.code == "not_found"
-    assert hub.get_state_snapshot()["revision"] == 0
+    assert hub.get_state_snapshot()["device_revisions"]["0443"] == 0
 
 
 def test_clear_outputs_commits(hub):
@@ -195,7 +196,7 @@ def test_clear_outputs_commits(hub):
                        payload={"profiles": [{"freq": 218.0, "amp": 0.3}] + [None] * 7}))
     hub.submit(Command(op="clear_outputs", device_id="0443"))
     snap = hub.get_state_snapshot()
-    assert snap["revision"] == 2
+    assert snap["device_revisions"]["0443"] == 2
     assert all(p["amp"] == 0.0 for p in snap["devices"]["0443"]["profiles"])
     assert snap["devices"]["0443"]["profiles"][0]["freq"] == 218.0
 
@@ -228,7 +229,7 @@ def test_hardware_failure_enters_fault_and_rejects_writes():
                          payload={"name": "again"}))
     assert ei2.value.code == "fault"
     # 故障不产生虚假 applied state：revision 保持 0
-    assert h.get_state_snapshot()["revision"] == 0
+    assert h.get_state_snapshot()["device_revisions"]["0443"] == 0
     h.stop()
 
 
@@ -367,7 +368,7 @@ def test_stop_resolves_pending_futures():
     t.join(5)
 
 
-def test_expected_revision_conflict_detected_at_worker():
+def test_expected_device_revision_conflict_detected_at_worker():
     bdm = BlockingDM()
     h = ControlHub(bdm, queue_maxsize=8)
     h.start()
@@ -377,7 +378,7 @@ def test_expected_revision_conflict_detected_at_worker():
     def run(tag, expected):
         try:
             h.submit(Command(op="apply_parameters", device_id="0443",
-                             payload={"name": tag}, expected_revision=expected))
+                             payload={"name": tag}, expected_device_revision=expected))
             results[tag] = "ok"
         except CommandError as e:
             results[tag] = e.code
@@ -394,7 +395,7 @@ def test_expected_revision_conflict_detected_at_worker():
     # first 先执行成功（revision 0→1）；second 执行时 revision=1 != 0 -> conflict
     assert results == {"first": "ok", "second": "conflict"}, results
     assert h.get_state_snapshot()["devices"]["0443"]["name"] == "first"
-    assert h.get_state_snapshot()["revision"] == 1
+    assert h.get_state_snapshot()["device_revisions"]["0443"] == 1
     h.stop()
 
 
@@ -424,3 +425,56 @@ def test_busy_does_not_enter_fault():
         x.join(5)
     assert h.get_state_snapshot()["status"] == "ready"
     h.stop()
+
+
+def test_other_device_writes_do_not_conflict():
+    h = ControlHub(FakeDeviceManager(device_ids=("0443", "0422")))
+    h.start()
+    try:
+        for i in range(20):
+            h.submit(Command(op="apply_parameters", device_id="0443", payload={"name": str(i)}))
+        result = h.submit(Command(op="apply_parameters", device_id="0422",
+                                  payload={"name": "manual"}, expected_device_revision=0))
+        assert result["device_revision"] == 1
+        assert h.get_state_snapshot()["device_revisions"] == {"0443": 20, "0422": 1}
+    finally:
+        h.stop()
+
+
+def test_queued_different_devices_both_succeed_at_version_zero():
+    dm = BlockingDM(device_ids=("0443", "0422"))
+    h = ControlHub(dm)
+    h.start()
+    results = {}
+    def submit(sid):
+        results[sid] = h.submit(Command(op="apply_parameters", device_id=sid,
+                                       payload={"name": sid}, expected_device_revision=0))
+    first = threading.Thread(target=submit, args=("0443",))
+    second = threading.Thread(target=submit, args=("0422",))
+    try:
+        first.start()
+        assert dm.entered.wait(2)
+        second.start()
+        dm.release.set()
+        first.join(5)
+        second.join(5)
+        assert {sid: r["device_revision"] for sid, r in results.items()} == {"0443": 1, "0422": 1}
+    finally:
+        dm.release.set()
+        h.stop()
+
+
+def test_clear_and_load_only_bump_target_devices():
+    h = ControlHub(FakeDeviceManager(device_ids=("0443", "0422")))
+    h.start()
+    try:
+        h.submit(Command(op="clear_outputs", device_id="0443"))
+        assert h.get_state_snapshot()["device_revisions"] == {"0443": 1, "0422": 0}
+        h.submit(Command(op="load_config", device_id="", payload={
+            "name": "partial", "device_info": {"0x0422": {"name": "loaded"}, "9999": {}}}))
+        assert h.get_state_snapshot()["device_revisions"] == {"0443": 1, "0422": 1}
+        h.submit(Command(op="load_config", device_id="", payload={
+            "name": "both", "device_info": {"0443": {}, "0422": {}}}))
+        assert h.get_state_snapshot()["device_revisions"] == {"0443": 2, "0422": 2}
+    finally:
+        h.stop()

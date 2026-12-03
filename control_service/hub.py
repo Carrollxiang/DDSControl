@@ -6,7 +6,7 @@ ControlHub：Web / RPyC 与硬件之间的唯一入口。
 - 持有容量固定的 FIFO 命令队列（queue.Queue(maxsize=256)）
 - 运行唯一硬件 worker 线程（唯一接触设备的线程）
 - 同步等待命令执行结果（concurrent.futures.Future）
-- 成功后一次性提交 applied state 并递增全局 revision
+- 成功后一次性提交 applied state 并递增受影响 DDS 的版本
 - 管理 starting/ready/applying/fault/stopping 状态
 - 队列满返回 busy；fault 状态下限制写命令
 
@@ -60,7 +60,7 @@ class ControlHub:
         devices = self._dm.start(config)
         self._store.replace(AppliedState(
             status="ready",
-            revision=0,
+            device_revisions={sid: 0 for sid in devices},
             state_valid=True,
             state_source="host_applied",
             services=self._services,
@@ -165,38 +165,48 @@ class ControlHub:
         if cmd.op in ("apply_parameters", "clear_outputs"):
             cmd.device_id = normalize_device_id(cmd.device_id)
         if cmd.op == "apply_parameters":
-            # 编辑冲突检测原子化：以 worker 执行时的全局 revision 为准
-            if cmd.expected_revision is not None:
-                cur = self.get_state_snapshot()["revision"]
-                if cur != cmd.expected_revision:
+            # 在唯一 worker 内检查目标 DDS，其他 DDS 的写入不影响本次编辑。
+            versions = self.get_state_snapshot()["device_revisions"]
+            if cmd.device_id not in versions:
+                raise CommandError("设备不存在: %s" % cmd.device_id, "not_found")
+            if cmd.expected_device_revision is not None:
+                cur = versions[cmd.device_id]
+                if cur != cmd.expected_device_revision:
                     raise CommandError(
-                        "版本冲突：当前 revision=%d，编辑基准=%d"
-                        % (cur, cmd.expected_revision), "conflict")
+                        "设备 %s 版本冲突：当前版本=%d，编辑基准=%d"
+                        % (cmd.device_id, cur, cmd.expected_device_revision), "conflict",
+                        device_id=cmd.device_id, current_device_revision=cur,
+                        expected_device_revision=cmd.expected_device_revision)
             params = self._dm.apply_parameters(cmd.device_id, cmd.payload)
-            self._commit({cmd.device_id: params})
-            return {"ok": True, "device_id": cmd.device_id, "parameters": params}
+            self._commit({cmd.device_id: params}, [cmd.device_id])
+            return {"ok": True, "device_id": cmd.device_id, "parameters": params,
+                    "device_revision": self.get_state_snapshot()["device_revisions"][cmd.device_id]}
         if cmd.op == "clear_outputs":
             self._dm.clear_outputs(cmd.device_id)
             devices = self._dm.get_applied_state()
-            self._commit(devices)
+            self._commit(devices, [cmd.device_id])
             return {"ok": True, "device_id": cmd.device_id}
         if cmd.op == "load_config":
             self._dm.load_config(cmd.payload)
             devices = self._dm.get_applied_state()
-            self._commit(devices, active_config=cmd.payload.get("name"))
+            affected = {normalize_device_id(sid)
+                        for sid in cmd.payload.get("device_info", {})}
+            self._commit(devices, affected.intersection(devices),
+                         active_config=cmd.payload.get("name"))
             return {"ok": True, "active_config": cmd.payload.get("name")}
         raise CommandError("未知命令: %s" % cmd.op, "invalid_parameter")
 
     # ---------------- 状态提交与广播 ----------------
 
-    def _commit(self, devices: Dict[str, Any],
+    def _commit(self, devices: Dict[str, Any], affected_device_ids,
                 active_config: Optional[str] = None) -> None:
-        """命令成功：一次性提交设备状态并递增全局 revision。"""
+        """命令成功：提交状态，仅递增本次操作涉及的 DDS 版本。"""
         def mutate(state: AppliedState) -> None:
             state.devices.update(devices)
             if active_config is not None:
                 state.active_config = active_config
-            state.revision += 1
+            for sid in set(affected_device_ids):
+                state.device_revisions[sid] += 1
             state.status = "ready"
             state.state_valid = True
             state.last_error = None

@@ -68,7 +68,9 @@ class TestStateAPI(WebTestBase):
         snap = json.loads(r.body)
         assert snap["status"] == "ready"
         assert set(snap["devices"]) == {"0443", "0422"}
-        assert snap["revision"] == 0
+        assert "revision" not in snap
+        assert snap["device_revisions"] == {"0443": 0, "0422": 0}
+        assert snap["device_revisions"]["0443"] == 0
 
 
 class TestConfigsAPI(WebTestBase):
@@ -128,7 +130,7 @@ class TestConfigsAPI(WebTestBase):
         assert r.code == 200
         after = self.hub.get_state_snapshot()
         # 保存配置不改变设备状态与 revision
-        assert after["revision"] == before["revision"] == 0
+        assert after["device_revisions"]["0443"] == before["device_revisions"]["0443"] == 0
         assert after["devices"] == before["devices"]
         assert after["status"] == "ready"
 
@@ -157,29 +159,46 @@ class TestSaveDuringApplying(WebTestBase):
 
 
 class TestParametersAPI(WebTestBase):
+    def test_old_global_revision_is_rejected(self):
+        for extra in ({}, {"baseDeviceRevision": 0}):
+            r = self.post_json("/api/devices/0443/parameters:batch", {
+                "baseRevision": 0, "parameters": {"name": "old"}, **extra})
+            assert r.code == 400
+        assert self.hub.get_state_snapshot()["device_revisions"]["0443"] == 0
+
+    def test_bad_device_revision_is_rejected(self):
+        for version in (True, -1, 1.5, "0", None):
+            r = self.post_json("/api/devices/0443/parameters:batch", {
+                "baseDeviceRevision": version, "parameters": {"name": "bad"}})
+            assert r.code == 400
+
     def test_batch_apply_success(self):
         r = self.post_json("/api/devices/0443/parameters:batch", {
-            "baseRevision": 0,
+            "baseDeviceRevision": 0,
             "parameters": {"name": "web", "active_profile": 1},
         })
         assert r.code == 200, r.body
         body = json.loads(r.body)
         assert body["ok"] is True
+        assert body["device_revision"] == 1
         snap = self.hub.get_state_snapshot()
         assert snap["devices"]["0443"]["name"] == "web"
-        assert snap["revision"] == 1
+        assert snap["device_revisions"]["0443"] == 1
 
     def test_batch_conflict_409(self):
         # 先产生一个 revision
         self.hub.submit(Command(op="apply_parameters", device_id="0443",
                                 payload={"name": "a"}))
         r = self.post_json("/api/devices/0443/parameters:batch", {
-            "baseRevision": 0,  # 过期基准
+            "baseDeviceRevision": 0,  # 过期基准
             "parameters": {"name": "b"},
         })
         assert r.code == 409
         body = json.loads(r.body)
         assert body["code"] == "conflict"
+        assert body["device_id"] == "0443"
+        assert body["current_device_revision"] == 1
+        assert body["expected_device_revision"] == 0
         # 未强制时不应提交
         assert self.hub.get_state_snapshot()["devices"]["0443"]["name"] == "a"
 
@@ -187,7 +206,7 @@ class TestParametersAPI(WebTestBase):
         self.hub.submit(Command(op="apply_parameters", device_id="0443",
                                 payload={"name": "a"}))
         r = self.post_json("/api/devices/0443/parameters:batch", {
-            "baseRevision": 0,
+            "baseDeviceRevision": 0,
             "force": True,
             "parameters": {"name": "forced"},
         })
@@ -202,7 +221,7 @@ class TestParametersAPI(WebTestBase):
 
     def test_batch_invalid_parameters_400(self):
         r = self.post_json("/api/devices/0443/parameters:batch", {
-            "baseRevision": 0,
+            "baseDeviceRevision": 0,
             "parameters": {"active_profile": 99},
         })
         assert r.code == 400
@@ -211,7 +230,7 @@ class TestParametersAPI(WebTestBase):
 
     def test_batch_unknown_device_400(self):
         r = self.post_json("/api/devices/9999/parameters:batch", {
-            "baseRevision": 0,
+            "baseDeviceRevision": 0,
             "parameters": {"name": "x"},
         })
         assert r.code == 400
@@ -237,13 +256,13 @@ class TestWebSocket(WebTestBase):
         ws = yield websocket_connect(self.ws_url())
         raw1 = yield ws.read_message()
         msg1 = json.loads(raw1)
-        assert msg1["revision"] == 0
+        assert msg1["device_revisions"]["0443"] == 0
         # 提交一条命令，应收到推送
         self.hub.submit(Command(op="apply_parameters", device_id="0443",
                                 payload={"name": "ws-push"}))
         raw2 = yield ws.read_message()
         msg2 = json.loads(raw2)
-        assert msg2["revision"] == 1
+        assert msg2["device_revisions"]["0443"] == 1
         assert msg2["devices"]["0443"]["name"] == "ws-push"
         ws.close()
 
@@ -303,7 +322,7 @@ class TestBusy503(WebTestBase):
         import time
         time.sleep(0.2)
         r = self.post_json("/api/devices/0443/parameters:batch", {
-            "baseRevision": 0, "parameters": {"name": "overflow"}})
+            "baseDeviceRevision": 0, "parameters": {"name": "overflow"}})
         assert r.code == 503, r.body
         body = json.loads(r.body)
         assert body["code"] == "busy"
@@ -332,7 +351,7 @@ class TestFault409(WebTestBase):
     def test_write_rejected_409_when_fault(self):
         self._trigger_fault()
         r = self.post_json("/api/devices/0443/parameters:batch", {
-            "baseRevision": 0, "parameters": {"name": "x"}})
+            "baseDeviceRevision": 0, "parameters": {"name": "x"}})
         assert r.code == 409, r.body
         body = json.loads(r.body)
         assert body["code"] == "fault"

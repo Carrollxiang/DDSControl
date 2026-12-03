@@ -18,10 +18,11 @@ from .state import AppliedState
 class CommandError(Exception):
     """命令执行失败（参数校验失败、硬件失败等）。"""
 
-    def __init__(self, message: str, code: str = "error") -> None:
+    def __init__(self, message: str, code: str = "error", **details) -> None:
         super().__init__(message)
         self.message = message
         self.code = code  # invalid_parameter / hardware_fault / not_found / ...
+        self.details = details
 
 
 @dataclass
@@ -32,8 +33,8 @@ class Command:
     device_id: str  # 小写 hex 字符串
     payload: Dict[str, Any] = field(default_factory=dict)
     future: Optional[Future] = None  # worker 完成时 set_result / set_exception
-    expected_revision: Optional[int] = None
-    # 可选：若指定，worker 执行前对比全局 revision，
+    expected_device_revision: Optional[int] = None
+    # 可选：若指定，worker 执行前对比目标 DDS 的版本，
     # 不一致抛 CommandError('conflict')（用于 Web 编辑冲突检测的原子化）。
     # 可选回调：命令成功后由 ControlHub 提交状态前调用（如更新 name）
     on_success: Optional[Callable[[AppliedState], None]] = None
