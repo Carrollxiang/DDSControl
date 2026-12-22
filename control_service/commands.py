@@ -29,7 +29,7 @@ class CommandError(Exception):
 class Command:
     """一条硬件写命令。"""
 
-    op: str  # apply_parameters / clear_outputs / load_config / set_name
+    op: str  # apply_parameters / clear_outputs / load_config / diagnose_register
     device_id: str  # 小写 hex 字符串
     payload: Dict[str, Any] = field(default_factory=dict)
     future: Optional[Future] = None  # worker 完成时 set_result / set_exception

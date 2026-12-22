@@ -59,14 +59,17 @@ def get_clock():
     return AD9910.get_clock()
 
 
+def diagnose_register(sn, reg, four_wire=False):
+    """独立硬件诊断，不更新 npy；服务运行时请通过 RPyC 队列调用。"""
+    return AD9910.get('AD9910', sn).diagnose_register(reg, four_wire)
+
+
 def apply_clock(sn):
     """
     按当前时钟配置重写某块板的 CFR3 并触发 IO_UPDATE 锁存，返回写入值。
         sn - 设备id (int类)
     说明
-        寄存器镜像(.npy)已存在时 AD9910.__init__ 不会 reset，芯片可能保留上一次
-        （甚至官方软件）写入的时钟配置；服务每次启动都应逐板调用本方法，
-        否则该板可能无输出（÷2 被旁路）或频率翻倍/减半。
+        完整初始化已在枚举时完成，此接口仍允许服务显式确认时钟下发。
     """
     return AD9910.get('AD9910', sn).apply_clock()
 
@@ -204,14 +207,8 @@ def load_single_tone_profile(sn, pf, single_tone):
     """
     ad9910 = AD9910.get('AD9910', sn)
     f_sysclk = ad9910.sysclk_frequency
-    port_e = ad9910.get_port_value(4)
     pf &= 7
-    value = 0xF8 & port_e
-    value |= pf
-    ad9910.set_port_value(4, value)
     reg = pf + 0x0E
     val = ad9910[pf].encode_single_tone(*single_tone, f_sysclk)
     ad9910.spi_write(reg, val)
-    ad9910.set_port_value(4, port_e)
-    ad9910.set_port_value(4, 0x10 ^ port_e)
-    ad9910.set_port_value(4, port_e)
+    ad9910.update()

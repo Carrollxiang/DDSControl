@@ -145,6 +145,22 @@ class ControlHub:
                 self._queue.task_done()
 
     def _execute(self, cmd: Command) -> None:
+        # 诊断可能短暂选择 profile，也必须串行执行，但不改变正常状态/版本。
+        if cmd.op == "diagnose_register":
+            if self.get_state_snapshot()["status"] == "fault":
+                cmd.future.set_exception(CommandError("故障状态不执行硬件诊断", "fault"))
+                return
+            try:
+                result = self._run(cmd)
+            except CommandError as exc:
+                cmd.future.set_exception(exc)
+            except Exception as exc:
+                logger.exception("诊断硬件异常")
+                self._enter_fault(str(exc))
+                cmd.future.set_exception(CommandError(str(exc), "hardware_fault"))
+            else:
+                cmd.future.set_result(result)
+            return
         self._set_status("applying")
         try:
             result = self._run(cmd)
@@ -162,6 +178,12 @@ class ControlHub:
 
     def _run(self, cmd: Command) -> Dict[str, Any]:
         """在 worker 线程内执行命令并提交状态（唯一接触硬件的路径）。"""
+        if cmd.op == "diagnose_register":
+            diagnostic = getattr(self._dm, "diagnose_register", None)
+            if diagnostic is None:
+                raise CommandError("设备适配器不支持硬件回读诊断", "unavailable")
+            return diagnostic(cmd.device_id, cmd.payload.get("register"),
+                              cmd.payload.get("four_wire", False))
         if cmd.op in ("apply_parameters", "clear_outputs"):
             cmd.device_id = normalize_device_id(cmd.device_id)
         if cmd.op == "apply_parameters":

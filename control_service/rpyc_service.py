@@ -17,6 +17,7 @@ RPyC 服务。
     .update_parameters_batch(updates_by_device) -> {device_id: result}
     .load_config(config)                       -> 提交并等待
     .clear_outputs(device_id)                  -> 提交并等待
+    .diagnose_register(device_id, register, four_wire=False) -> 独立硬件诊断
 
 所有写方法最终都通过 ControlHub 命令队列，不直接操作硬件。
 连接/断开打印带时区时间戳与客户端地址。
@@ -25,7 +26,6 @@ RPyC 服务。
 from __future__ import annotations
 
 import logging
-import math
 import threading
 from datetime import datetime
 from typing import Any, Dict, Optional
@@ -77,8 +77,8 @@ def _log_peer(action: str, peer: str) -> None:
 class AD9910RPyCService:
     """暴露给 rpyc 客户端的服务对象（兼容旧方法 + 新方法）。"""
 
-    # 兼容旧 adjust_amplitude 的幅度上限 sqrt(0.2)
-    _ADJUST_AMP_MAX = math.sqrt(0.2)
+    # 幅度使用满量程分数，允许调整到最大值 1。
+    _ADJUST_AMP_MAX = 1.0
 
     def __init__(self, hub: ControlHub) -> None:
         self._hub = hub
@@ -104,7 +104,7 @@ class AD9910RPyCService:
             "profiles": _profile_updates(profile, {"phase": float(phase)})})
 
     def adjust_amplitude(self, device_id: int, profile: int, delta: float) -> bool:
-        """在当前幅度基础上调整，clamp 到 [0, sqrt(0.2)]（兼容旧行为）。"""
+        """在当前幅度基础上调整，clamp 到 [0, 1]。"""
         if not _checked_profile(profile):
             return False
         try:
@@ -139,6 +139,13 @@ class AD9910RPyCService:
         """提交参数更新并同步等待结果（异常直接向客户端传播）。"""
         return self._hub.submit(Command(
             op="apply_parameters", device_id=device_id, payload=updates))
+
+    def diagnose_register(self, device_id: Any, register: int,
+                          four_wire: bool = False) -> Dict[str, Any]:
+        """独立硬件回读；profile读取会短暂切换输出，不更新正常状态。"""
+        return self._hub.submit(Command(
+            op="diagnose_register", device_id=normalize_device_id(device_id),
+            payload={"register": register, "four_wire": four_wire}))
 
     def update_parameters_batch(self, updates_by_device: Dict[str, Any]) -> Dict[str, Any]:
         """批量更新：{device_id: updates}，逐设备提交。"""

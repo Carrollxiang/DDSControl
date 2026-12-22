@@ -128,7 +128,7 @@ conn = rpyc.connect("192.168.1.20", 3251, config={
 svc = conn.root.get_ad9910_service()
 svc.set_frequency(0x0443, 1, 218.0)    # -> True/False
 svc.set_amplitude(0x0443, 1, 0.2)      # -> True/False
-svc.adjust_amplitude(0x0443, 1, 0.05)  # -> True/False（clamp 到 [0, sqrt(0.2)]）
+svc.adjust_amplitude(0x0443, 1, 0.05)  # -> True/False（clamp 到 [0, 1]）
 svc.set_phase(0x0443, 2, 0.25)         # -> True/False
 svc.close()                            # -> True
 ```
@@ -215,6 +215,9 @@ store.save(cfg, overwrite=False)
 ## 时钟：REF_CLK 与 SYSCLK（重要）
 
 > 完整复盘与排查过程见 [docs/ad9910-clock-refclk-sysclk.md](docs/ad9910-clock-refclk-sysclk.md)。
+>
+> 启动初始化、Python 连不上/改参无效、幅度上限与 ART 接口问题汇总见
+> [docs/ad9910-startup-and-amplitude-troubleshooting.md](docs/ad9910-startup-and-amplitude-troubleshooting.md)。
 
 外部参考时钟和芯片内部时钟是**两个不同的量**，软件不再用单一 "SYSCLK" 参数，
 而是把两者分开配置，SYSCLK 由它们推导——与 ADI 官方评估软件的三项设置一一对应：
@@ -255,6 +258,41 @@ SYSCLK 是实际的 2 倍；若读到 200 MHz 则相反——前者把 `--refclk
 `--divider-disable`，后者改回默认。
 
 ## 生命周期与安全行为
+
+启动现在不再根据 `.npy` 是否存在跳过硬件初始化：每块板先加载并校验镜像、下载现有
+`AD9910FWNR.hex`，配置 GPIO/AutoCSB、产生明确 MASTER_RESET，再写 CFR1/2/3、
+AUX_DAC 和全部八个单音 profile。仅恢复镜像中的 sine/profile ASF 选项和 profile
+原始字；RAM/OSK/power-down/DRG 等残留模式不会恢复。没有镜像时 profile 全部置零。
+启动选择 profile0，再由启动配置覆盖；无设备时启动报错。**重启服务会短暂中断输出**。
+镜像中的原始 FTW 不猜测重编码；更换参考时钟/分频设置后应加载以 MHz 表示的启动配置。
+
+IO_UPDATE 统一使用保留 Port E 其它位的低→高→低脉冲。正常镜像读取与 profile 写入
+不再为了访问某个地址而临时切换实际输出 profile。
+
+### 独立硬件回读诊断
+
+正常状态、页面和 `spi_read()` 继续读取 `.npy`，硬件回读不会自动参与初始化或反馈。
+可通过 RPyC 显式诊断（连接参数与现有客户端相同）：
+
+```python
+svc = conn.root.get_ad9910_service()
+result = svc.diagnose_register(0x0443, 0x02)  # 先检查 CFR3
+print(dict(result))
+```
+
+诊断进入唯一硬件 worker，与写命令串行执行，不改变正常状态或设备版本。结果含
+`raw_hex`、`decoded_candidate`、`mirror_value`、`matches_mirror`；`ok` 只表示读取与
+候选解码是否完成，`verified` 始终为 `False`，不能据此认定硬件真实状态已可靠验证。
+底层 DLL 返回格式尚待上机确认，候选解码沿用原注释代码，不直接套用旧 VB 的 GPIF 格式。
+
+支持 0x00–0x04、0x07–0x15；不读取 RAM、保留地址或旧版 ID 地址。
+`four_wire=False` 为默认 SDIO 双向读取；只有芯片已配置为分离 SDO 模式时才传 `True`，
+该选项不会自动修改 CFR1。**读取 0x0E–0x15 会临时切换实际输出 profile 并等待约
+550 ms**，随后恢复端口；正式实验期间优先只诊断 CFR 寄存器。
+普通读取失败返回 `ok=False`，GPIO 恢复失败则进入既有硬件故障处理。
+
+无需 ADI DLL 的底层/诊断回归可在独立仓库运行：`python -m pytest tests/ -q`。
+现场仍需验证冷启动、服务重启、官方软件切换后启动，以及非零 active profile 的更新。
 
 - 服务退出（Ctrl+C / SIGTERM）：停收新命令 → 等待当前命令结束 → 关闭设备；
   **默认不复位硬件、保持当前输出**（`--exit-behavior clear` 可改为先清输出）。

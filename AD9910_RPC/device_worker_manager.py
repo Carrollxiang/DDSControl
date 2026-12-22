@@ -81,7 +81,7 @@ class DeviceWorkerManager:
 
             if 'delta_amp' in command:
                 new_amp = device[profile].amplitude + command['delta_amp']
-                device[profile].amplitude = max(0, min(new_amp, 0.4472))  # sqrt(0.2)
+                device[profile].amplitude = max(0, min(new_amp, 1.0))
                 logger.info(f"Device {command['id']} Profile {profile} Amp adjusted to {device[profile].amplitude}")
 
         except Exception as e:

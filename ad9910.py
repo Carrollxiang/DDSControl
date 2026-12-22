@@ -49,29 +49,16 @@ class AD9910Profile(GeneratorChannel):
     def value(self):
         ad9910 = self.device
         pf = self.channel
-        port_e = ad9910.get_port_value(4)
-        value = 0xF8 & port_e
-        value |= pf
-        ad9910.set_port_value(4, value)
         reg = pf + 0x0E
-        val = ad9910.spi_read(reg)
-        ad9910.set_port_value(4, port_e)
-        return val
+        return ad9910.spi_read(reg)  # 正常读镜像不需要切换实际输出。
     
     @value.setter
     def value(self, val):
         ad9910 = self.device
         pf = self.channel
-        port_e = ad9910.get_port_value(4)
-        value = 0xF8 & port_e
-        value |= pf
-        ad9910.set_port_value(4, value)
-        # print('%x' % value)
         reg = pf + 0x0E
         ad9910.spi_write(reg, int(val))
-        ad9910.set_port_value(4, port_e)
-        ad9910.set_port_value(4, 0x10 ^ port_e)
-        ad9910.set_port_value(4, port_e)
+        ad9910.update()
 
     @property
     def frequency(self):
@@ -143,7 +130,9 @@ class AD9910Profile(GeneratorChannel):
             asf - 振幅比例因子 (int类)
         """
         asf = round(amp * 0x4000)
-        return 0x3FFF & asf
+        # ASF 只有 14 位。amp=1.0 时不能再按位截断成 0（那会变成无输出），
+        # 而应饱和到最大码值 0x3FFF。
+        return max(0, min(asf, 0x3FFF))
     
     @staticmethod
     def encode_single_tone(freq, ph, amp, f_sysclk):
@@ -375,50 +364,51 @@ class AD9910(ADIClockEval):
         path = os.path.join(
             self.config_dir,
             '%s_%s.npy' % (self.model, self.serial_number))
-        # 如果寄存器文件已经存在，说明AD9910已在工作，不进行重置
-        if not os.path.isfile(path):
-            self.download_firmware(
-                '\\'.join(('C:', 'Program Files (x86)',
-                           'Analog Devices', 'AD9910 Evaluation Software',
-                           'AD9910FWNR.hex')))
-            self.reset()
+        # 镜像只保存期望参数，不能证明 FX2/芯片已经初始化。
+        cached = None
+        if os.path.isfile(path):
+            cached = numpy.load(path, allow_pickle=False)
+            if cached.shape != (len(self.__reg_size),) or cached.dtype.kind not in 'iu':
+                raise ValueError('无效的AD9910寄存器镜像: %s' % path)
+            cached = [int(value) for value in cached]
+            if cached[0] & (1 << 31):
+                raise ValueError('不能将RAM模式镜像作为单音启动参数: %s' % path)
+            for reg in (0, 1, *range(0x0E, 0x16)):
+                if not 0 <= cached[reg] < (1 << (8 * self.__reg_size[reg])):
+                    raise ValueError('寄存器镜像值越界: %s reg=%02x' % (path, reg))
+        self.download_firmware(
+            '\\'.join(('C:', 'Program Files (x86)',
+                       'Analog Devices', 'AD9910 Evaluation Software',
+                       'AD9910FWNR.hex')))
+        self.reset(cached)
     
     @property
     def signals(self):
         status = self.status
         f_sysclk, enable_profile_asf, enable_sine_out, enable_ram = status
-        port_e = self.get_port_value(4)
-        value = 0xF8 & port_e
         reg = 0x0E
         sigs = {}
         if enable_ram:
             raise ValueError('AD9910的RAM模式尚未开发')
         else:
             for pf in self:
-                self.set_port_value(4, value)
                 val = self.spi_read(reg)
                 sig = pf.decode_single_tone_signal(val, f_sysclk,
                                                    enable_profile_asf,
                                                    enable_sine_out)
                 sigs[pf] = sig
-                value += 1
                 reg += 1
-        self.set_port_value(4, port_e)
         return sigs
     
     @signals.setter
     def signals(self, sigs):
         status = self.status
         f_sysclk, enable_profile_asf, enable_sine_out, enable_ram = status
-        port_e = self.get_port_value(4)
-        value = 0xF8 & port_e
         reg = 0x0E
         if enable_ram:
             raise ValueError('AD9910的RAM模式尚未开发')
         else:
-            # self.set_auto_csb(0)
             for pf in self:
-                self.set_port_value(4, value)
                 try:
                     sig = sigs[pf]
                 except KeyError:
@@ -428,11 +418,8 @@ class AD9910(ADIClockEval):
                                                        enable_profile_asf,
                                                        enable_sine_out)
                 self.spi_write(reg, val)
-                self.set_port_value(4, 0x10 ^ value)
-                value += 1
                 reg += 1
-            # self.set_auto_csb(1)
-        self.set_port_value(4, port_e)
+            self.update()
     
     @property
     def cfr1(self):
@@ -440,10 +427,8 @@ class AD9910(ADIClockEval):
     
     @cfr1.setter
     def cfr1(self, val):
-        value = self.get_port_value(4)
         self.spi_write(0, val)
-        self.set_port_value(4, 0x10 ^ value)
-        self.set_port_value(4, value)
+        self.update()
     
     @property
     def cfr2(self):
@@ -451,10 +436,8 @@ class AD9910(ADIClockEval):
     
     @cfr2.setter
     def cfr2(self, val):
-        value = self.get_port_value(4)
         self.spi_write(1, val)
-        self.set_port_value(4, 0x10 ^ value)
-        self.set_port_value(4, value)
+        self.update()
     
     @property
     def cfr3(self):
@@ -462,10 +445,8 @@ class AD9910(ADIClockEval):
     
     @cfr3.setter
     def cfr3(self, val):
-        value = self.get_port_value(4)
         self.spi_write(2, val)
-        self.set_port_value(4, 0x10 ^ value)
-        self.set_port_value(4, value)
+        self.update()
     
     @property
     def refclk_frequency(self):
@@ -634,9 +615,9 @@ class AD9910(ADIClockEval):
             '%s_%s.npy' % (self.model, self.serial_number))
         os.remove(path)
     
-    def reset(self):
+    def reset(self, cached=None):
         """Resets the firmware and hardware."""
-        self.set_port_value(0, 0x0A)
+        self.set_port_value(0, 0x02)
         self.set_port_value(1, 0x00)
         self.set_port_value(2, 0x03)
         self.set_port_value(3, 0x00)
@@ -645,6 +626,12 @@ class AD9910(ADIClockEval):
         self.set_port_config(2, 0xFF)
         self.set_port_config(3, 0x00)
         self.set_port_config(4, 0xFF)
+        # CSB 高、REGUD_EN 高，PROFILE=0、IO_UPDATE/OSK/扫频控制低。
+        self.set_port_value(4, 0x80)
+        self.set_auto_csb(1)
+        # MASTER_RESET: 显式低 -> 高 -> 低，不能依赖端口残留电平。
+        self.set_port_value(0, 0x02)
+        self.set_port_value(0, 0x0A)
         self.set_port_value(0, 0x02)
         # AD9910重置时，重置寄存器文件
         path = os.path.join(
@@ -664,7 +651,6 @@ class AD9910(ADIClockEval):
             0x0000000000000000,
             0x0000000000000000,
             0x00000000,
-            0x08B5000000000000,
             0x0000000000000000,
             0x0000000000000000,
             0x0000000000000000,
@@ -672,16 +658,27 @@ class AD9910(ADIClockEval):
             0x0000000000000000,
             0x0000000000000000,
             0x0000000000000000,
-            0x00000000])
+            0x0000000000000000,
+            0x00000000], dtype=numpy.uint64)
         try:
             numpy.save(path, regs)
         except FileNotFoundError:  # 没有目标目录则先创建目录
             os.makedirs(os.path.dirname(path))
             numpy.save(path, regs)
-        self.spi_write(0, 0x00000000)
-        self.spi_write(1, 0x01400820)
-        # CFR3 与 IO_UPDATE 交给 apply_clock()，其中脉冲会一并锁存 CFR1/CFR2
+        # 只恢复单音选项，不恢复 RAM/OSK/power-down/DRG/并行口残留位。
+        cfr1 = (cached[0] & (1 << 16)) if cached is not None else 0
+        cfr2 = 0x00400820 | ((cached[1] & (1 << 24)) if cached is not None
+                             else (1 << 24))
+        self.spi_write(0, cfr1)
+        self.update()
+        self.spi_write(1, cfr2)
+        self.update()
         self.apply_clock()
+        self.spi_write(3, 0x7F)
+        for reg in range(0x0E, 0x16):
+            self.spi_write(reg, (cached[reg] & 0x3FFFFFFFFFFFFFFF)
+                           if cached is not None else 0)
+        self.update()
 
     def apply_clock(self):
         """
@@ -692,9 +689,7 @@ class AD9910(ADIClockEval):
             CFR3 同时决定 REFCLK ÷2 输入分频器的旁路位（bit15），
             - ÷2 使能：SYSCLK = REF_CLK/2（本机 1000 MHz / 2 = 500 MHz）
             - ÷2 旁路：SYSCLK = REF_CLK（1 GHz 直入；本批评估板会停振）
-            本方法**不依赖寄存器镜像文件是否存在**（__init__ 在 .npy 已存在时会跳过
-            reset），所以服务每次启动都必须调用，否则芯片可能保留上一次
-            （甚至官方软件）写入的时钟配置，表现为该板无输出或频率翻倍/减半。
+            本方法不依赖寄存器镜像；完整 reset 和服务启动都会显式调用。
         """
         cfr3 = CFR3_DIV2_ENABLED if self._refclk_div2 else CFR3_DIV2_BYPASS
         self.spi_write(2, cfr3)
@@ -703,9 +698,57 @@ class AD9910(ADIClockEval):
 
     def update(self):
         """给 IO_UPDATE 一个 0 -> 1 -> 0 的完整脉冲（上升沿锁存 I/O buffer）。"""
-        self.set_port_value(4, 0x80)   # IO_UPDATE = 0
-        self.set_port_value(4, 0x90)   # 0 -> 1：上升沿锁存
-        self.set_port_value(4, 0x80)
+        value = self.get_port_value(4) & ~0x10
+        self.set_port_value(4, value)
+        try:
+            self.set_port_value(4, value | 0x10)
+        finally:
+            self.set_port_value(4, value)
+
+    def diagnose_register(self, reg, four_wire=False):
+        """实验性 DLL 回读；不改变镜像。profile 读取会短暂切换实际输出。"""
+        if (isinstance(reg, bool) or not isinstance(reg, int)
+                or reg not in (*range(5), *range(7, 0x16))):
+            raise ValueError('诊断只支持CFR/AUX/普通参数和profile寄存器')
+        if not isinstance(four_wire, bool):
+            raise ValueError('four_wire必须是bool')
+        mirror = self.spi_read(reg)
+        port_a = self.get_port_value(0)
+        port_e = self.get_port_value(4)
+        ctl = self.get_ctl_value()
+        result = {'register': reg, 'mirror_value': mirror,
+                  'four_wire': four_wire, 'source': 'hardware_diagnostic',
+                  'decoder': 'experimental_dll_nibble', 'verified': False}
+        try:
+            if 0x0E <= reg <= 0x15:
+                self.set_port_value(4, (port_e & ~7) | (reg - 0x0E))
+                time.sleep(0.55)  # 旧官方 USBSerialReadPKT 的等待；待上机校准。
+            self.set_ctl_value(ctl & ~1)  # SCLK 低；CSB 由 DLL SpiRead 管理。
+            raw = super().spi_read(self.__encode_spi_data(reg),
+                                   self.__reg_size[reg] * 2, int(four_wire))
+            result['raw_hex'] = raw.hex()
+            result['expected_bytes'] = self.__reg_size[reg] * 2
+            if len(raw) != result['expected_bytes']:
+                raise ValueError('DLL返回长度错误: %d' % len(raw))
+            result['decoded_candidate'] = self.__decode_spi_data(raw)
+            result['matches_mirror'] = result['decoded_candidate'] == mirror
+            result['ok'] = True
+        except Exception as exc:
+            result.update(ok=False, error='%s: %s' % (type(exc).__name__, exc))
+        finally:
+            # 分别尝试清理；一个端口恢复失败不能阻止其余端口恢复。
+            errors = []
+            for setter, args in ((self.set_port_value, (0, port_a)),
+                                 (self.set_ctl_value, (ctl,)),
+                                 (self.set_port_value, (4, port_e))):
+                try:
+                    setter(*args)
+                except Exception as exc:
+                    errors.append(str(exc))
+            if errors:
+                # 恢复失败不是普通诊断不匹配，必须让服务进入硬件故障状态。
+                raise RuntimeError('诊断GPIO恢复失败: %s' % '; '.join(errors))
+        return result
     
     def spi_read(self, reg):
         """
@@ -757,15 +800,13 @@ class AD9910(ADIClockEval):
             i - 位索引 (int类)
             b - 位值 (bool类)
         """
-        value = self.get_port_value(4)
         val = self.spi_read(reg)
         i = 1 << i
         val |= i
         if not b:
             val ^= i
         self.spi_write(reg, val)
-        self.set_port_value(4, 0x10 ^ value)
-        self.set_port_value(4, value)
+        self.update()
 
 
 # 允许用环境变量声明时钟配置，方便不经 control_service 的其它入口

@@ -95,15 +95,23 @@ class TestLegacyCompat:
         finally:
             conn.close()
 
-    def test_adjust_amplitude_clamps_to_legacy_max(self, rpyc_env):
+    def test_adjust_amplitude_clamps_to_full_scale(self, rpyc_env):
         hub, server, connect = rpyc_env
         conn = connect()
         try:
             svc = conn.root.get_ad9910_service()
-            svc.set_amplitude(0x0443, 0, 0.4)
+            assert svc.set_amplitude(0x0443, 0, 1.0) is True
+            assert hub.get_state_snapshot()["devices"]["0443"]["profiles"][0]["amp"] == 1.0
+            # 从满量程开始，负向反馈仍须真正降低设定值，而不是一直钳在旧上限。
+            assert svc.adjust_amplitude(0x0443, 0, -0.1) is True
+            amp = hub.get_state_snapshot()["devices"]["0443"]["profiles"][0]["amp"]
+            assert abs(amp - 0.9) < 1e-9
             assert svc.adjust_amplitude(0x0443, 0, 1.0) is True
             amp = hub.get_state_snapshot()["devices"]["0443"]["profiles"][0]["amp"]
-            assert abs(amp - 0.4472) < 1e-3  # clamp 到 sqrt(0.2)
+            assert amp == 1.0
+            assert svc.adjust_amplitude(0x0443, 0, -2.0) is True
+            amp = hub.get_state_snapshot()["devices"]["0443"]["profiles"][0]["amp"]
+            assert amp == 0.0
         finally:
             conn.close()
 

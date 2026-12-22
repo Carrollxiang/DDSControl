@@ -193,9 +193,7 @@ class AD9910DeviceManager(DeviceManager):
     def _apply_device_clock(self, sn_int: int, dev: Any) -> None:
         """逐板重写 CFR3 并锁存，保证芯片时钟与软件假设一致。
 
-        寄存器镜像(.npy)已存在时 AD9910.__init__ 会跳过 reset，若不在这里显式
-        重写，芯片会保留上一次（甚至官方软件）写入的时钟配置——表现为某块板
-        无输出（÷2 被旁路）或频率翻倍/减半。
+        枚举已完成完整初始化；在读取 host state 和加载配置前再次显式确认时钟。
         """
         fn = getattr(self._wrapper, "apply_clock", None)
         if fn is not None:
@@ -241,17 +239,31 @@ class AD9910DeviceManager(DeviceManager):
         with self._lock:
             self._closed = False
             self._apply_clock()    # 外部参考时钟 / ÷2 分频必须先于枚举（reset）
-            ids = self._wrapper.inits()  # [int sn]，内部会 reset 并重建注册表
             self._devices = {}
+            ids = self._wrapper.inits()  # [int sn]，内部会 reset 并重建注册表
+            if not ids:
+                raise CommandError("未发现AD9910评估板", "unavailable")
             for sn_int in ids:
                 sid = "%04x" % sn_int
                 dev = self._ad9910.get("AD9910", sn_int)
-                # 逐板重写 CFR3：npy 已存在时 __init__ 不 reset，芯片可能残留旧配置
+                # 在读取镜像、加载配置前明确确认每块板的时钟。
                 self._apply_device_clock(sn_int, dev)
                 self._devices[sid] = self._read_device_state(dev)
             if config:
                 self.load_config(config)
             return self.get_applied_state()
+
+    def diagnose_register(self, device_id, reg, four_wire=False):
+        """由唯一 worker 调用；返回值不提交到正常设备状态。"""
+        with self._lock:
+            sid = normalize_device_id(device_id)
+            self._ensure_device(sid)
+            if (isinstance(reg, bool) or not isinstance(reg, int)
+                    or reg not in (*range(5), *range(7, 0x16))
+                    or not isinstance(four_wire, bool)):
+                raise CommandError("无效的诊断寄存器或串行模式", "invalid_parameter")
+            result = self._wrapper.diagnose_register(int(sid, 16), reg, four_wire)
+            return dict(result, device_id=sid)
 
     def apply_parameters(self, device_id: Any, updates: Dict[str, Any]) -> Dict[str, Any]:
         with self._lock:

@@ -37,7 +37,7 @@ class AD9910RPCService:
         try:
             device = AD9910.get("AD9910", device_id)
             new_amp = device[profile].amplitude + delta
-            device[profile].amplitude = max(0, min(new_amp, np.sqrt(0.5)))  # sqrt(0.2)
+            device[profile].amplitude = max(0, min(new_amp, 1.0))
             logger.info(f"Device {device_id} Profile {profile} Amp adjusted to {device[profile].amplitude}")
             return True
         except Exception as e:
