@@ -3,6 +3,11 @@
 *.tdms
 USB3106A.log
 
+# ---- 本地评估板源码与 Urukul 硬件参考资料 ----
+/AD9957Code1.0.0.zip
+/AD9957Code1.0.0/
+/hardware-review/
+
 # ---- Python ----
 __pycache__/
 *.py[cod]
