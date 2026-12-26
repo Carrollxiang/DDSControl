@@ -182,6 +182,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="real=真实硬件（默认）；fake=内存模拟（演示/测试）")
     p.add_argument("--fake-devices", default="0443,0422",
                    help="fake 模式下模拟的设备 id 列表（逗号分隔）")
+    p.add_argument("--windfreak-host", default="127.0.0.1")
+    p.add_argument("--windfreak-port", type=int, default=18861)
+    p.add_argument("--fake-coms", default="COM8",
+                   help="fake 模式下 WindFreak 端口，逗号分隔；初值 139.81 MHz")
     return p
 
 
@@ -226,10 +230,19 @@ def main(argv: Optional[list] = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     # 启动前检查端口占用，被占用则给出占用进程并退出
-    check_ports({
+    ports = {
         "Web": (args.web_host, args.web_port),
         "RPyC": (args.rpyc_host, args.rpyc_port),
-    })
+    }
+    simulation = None
+    if args.device_manager == "fake":
+        from .simulation import Simulation
+        coms = [s.strip() for s in args.fake_coms.split(",") if s.strip()]
+        if not coms:
+            raise SystemExit("--fake-coms 至少需要一个 COM")
+        simulation = Simulation(coms)
+        ports["WindFreak"] = (args.windfreak_host, args.windfreak_port)
+    check_ports(ports)
 
     hub, store = build_components(args)
     clock = hub.get_state_snapshot()["services"]
@@ -240,8 +253,15 @@ def main(argv: Optional[list] = None) -> int:
     logger.info("设备初始化完成，状态: %s",
                 hub.get_state_snapshot()["status"])
 
-    rpyc_server = start_rpyc_server(hub, host=args.rpyc_host, port=args.rpyc_port)
-    web_app = build_app(hub, store, STATIC_DIR)
+    rpyc_server = start_rpyc_server(hub, host=args.rpyc_host, port=args.rpyc_port,
+                                    simulation=simulation)
+    windfreak_server = None
+    if simulation is not None:
+        from .simulation import start_windfreak_server
+        windfreak_server = start_windfreak_server(simulation, args.windfreak_host,
+                                                  args.windfreak_port)
+        logger.info("模拟模式：WindFreak %s", simulation.endpoint)
+    web_app = build_app(hub, store, STATIC_DIR, simulation=simulation)
     http_server = HTTPServer(web_app)
     http_server.listen(args.web_port, address=args.web_host)
     logger.info("Web 服务启动于 http://%s:%d/", args.web_host, args.web_port)
@@ -262,6 +282,8 @@ def main(argv: Optional[list] = None) -> int:
     finally:
         logger.info("正在停止服务…")
         http_server.stop()
+        if windfreak_server is not None:
+            windfreak_server.close()
         try:
             rpyc_server.close()
         except Exception as e:

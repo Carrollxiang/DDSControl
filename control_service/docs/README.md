@@ -5,6 +5,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [atompilot-simulator-integration.md](atompilot-simulator-integration.md) | WindFreak / DDS 模拟服务启动、AtomPilot 地址与调用示例、HTTP 故障配置及验收 |
 | [ad9910-official-source-findings.md](ad9910-official-source-findings.md) | 官方 VB6 源码中的 GPIF 回读、GPIO 映射、启动与更新时序，以及旧版代码迁移限制 |
 | [ad9910-startup-library-comparison.md](ad9910-startup-library-comparison.md) | 开源驱动对照、寄存器清单与半频诊断方法 |
 | [ad9910-clock-refclk-sysclk.md](ad9910-clock-refclk-sysclk.md) | AD9910 输出频率减半 / 停振 / 单板无输出复盘：REF_CLK 与 SYSCLK 分离、CFR3 ÷2 分频器、IO_UPDATE 上升沿、逐板重写时钟、修改方案与自检清单 |

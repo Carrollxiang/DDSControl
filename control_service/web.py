@@ -89,6 +89,17 @@ class BaseHandler(tornado.web.RequestHandler):
             raise CommandError("请求体必须是合法 JSON", "invalid_parameter")
 
 
+class SimulationHandler(BaseHandler):
+    def get(self):
+        self.write_json(self.settings["simulation"].snapshot())
+
+    def post(self):
+        try:
+            self.write_json(self.settings["simulation"].configure(self.read_json_body()))
+        except CommandError as exc:
+            self.write_error_json(exc)
+
+
 class StateHandler(BaseHandler):
     def get(self):
         self.write_json(self.hub.get_state_snapshot())
@@ -198,9 +209,9 @@ class StateWSHandler(tornado.websocket.WebSocketHandler):
 
 
 def build_app(hub: ControlHub, config_store: ConfigStore,
-              static_dir: str) -> tornado.web.Application:
+              static_dir: str, simulation=None) -> tornado.web.Application:
     return tornado.web.Application(
-        [
+        ([(r"/api/simulation", SimulationHandler)] if simulation is not None else []) + [
             (r"/api/state", StateHandler),
             (r"/api/configs", ConfigsHandler),
             (r"/api/config/select", ConfigSelectHandler),
@@ -213,5 +224,6 @@ def build_app(hub: ControlHub, config_store: ConfigStore,
         ],
         hub=hub,
         config_store=config_store,
+        simulation=simulation,
         debug=False,
     )

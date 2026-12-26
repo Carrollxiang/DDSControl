@@ -20,6 +20,30 @@
 </header>
 <main>
   <div class="page-intro"><div><h1>信号控制</h1><p class="muted intro-sub">设备参数与 Profile 管理</p></div><span class="serial">AD9910 / SINGLE-TONE / 8 PROFILES</span></div>
+  <section id="simulationPanel" class="panel" hidden style="padding:20px;margin-bottom:20px">
+    <h2>模拟模式 · AtomPilot 联调</h2>
+    <p>WindFreak RPyC：<strong id="windEndpoint"></strong>。下方故障仅影响 RPyC 调用；DDS 参数沿用现有面板。</p>
+    <form id="windForm">
+      <label>COM <select id="windCom"></select></label>
+      <label>设定频率 / MHz <input id="windSetpoint" type="number" step="any" required></label>
+      <label>偏置 / MHz <input id="windOffset" type="number" step="any" required></label>
+      <button class="btn secondary" type="submit">应用 WindFreak 参数</button>
+      <p>当前内存状态：<span id="windState"></span></p>
+    </form>
+    <form id="faultForm">
+      <label>WindFreak get_freq / set_freq 返回
+        <select id="windReply"><option value="normal">正常</option><option value="zero">0</option><option value="negative">-1</option><option value="nan">NaN</option></select>
+      </label>
+      <label>DDS 写入回执
+        <select id="ddsReply"><option value="normal">正常</option><option value="false">False</option><option value="ok_false">ok: false</option><option value="error">ok: true, error: hw_fault</option></select>
+      </label>
+      <label><input id="missingAmplitude" type="checkbox">缺少 set_amplitude（下一次获取子服务生效）</label>
+      <button class="btn secondary" type="submit">应用故障选项</button>
+      <p>当前故障：<span id="faultState"></span></p>
+    </form>
+    <p>拒绝 DDS 写入时参数不变。WindFreak set_freq 的非法回执发生在参数更新之后。重启服务恢复初值。</p>
+    <p id="simulationMessage" role="status" aria-live="polite"></p>
+  </section>
   <section class="configbar panel" aria-label="配置管理">
     <label>配置文件<select id="configSelect"></select></label><button id="loadConfig" class="btn secondary">加载配置</button>
     <div class="save-group"><label>保存为<input id="configFile" type="text" placeholder="new-config"></label><button id="saveConfig" class="btn secondary" disabled>保存当前状态</button></div>
@@ -60,5 +84,6 @@
 <script src="/static/theme.js?v=20261127"></script>
 <script src="/static/editor.js?v=20261203"></script>
 <script src="/static/app.js?v=20261203"></script>
+<script src="/static/simulation.js?v=20261226"></script>
 </body>
 </html>

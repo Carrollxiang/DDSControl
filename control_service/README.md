@@ -39,6 +39,68 @@ python -m devices.generators.adiclockevals.control_service.app \
 
 打开 <http://127.0.0.1:8080/> 即可使用网页控制台。
 
+### AtomPilot 无硬件联调
+
+完整交接说明见 [AtomPilot 模拟服务对接文档](docs/atompilot-simulator-integration.md)。
+
+在当前独立仓库根目录（`DDSControl`）运行；fake 模式不需要 USB 驱动或 32 位 Python：
+
+```powershell
+& .\.venv\Scripts\python.exe -m control_service.app `
+    --device-manager fake --fake-devices 0443,0422 `
+    --config-dir "$env:TEMP\dds-sim-config" `
+    --web-host 127.0.0.1 --web-port 18867 `
+    --rpyc-host 127.0.0.1 --rpyc-port 18868 `
+    --windfreak-host 127.0.0.1 --windfreak-port 18861 --fake-coms COM8
+```
+
+如需准备环境，可先用 Python 虚拟环境安装 `tornado`、`rpyc`；运行测试还需 `pytest`。
+打开 <http://127.0.0.1:18867/>，原 DDS 面板编辑 fake 设备，新增模拟区域编辑
+WindFreak 设定频率/偏置及全局故障选项。AtomPilot 的 DDS 地址指向
+`127.0.0.1:18868`（ID 为 `0x0443` 或 `0x0422`，profile 为 0–7），WindFreak
+地址指向 `127.0.0.1:18861`、`COM8`。多 COM 使用 `--fake-coms COM8,COM9`。
+
+- WindFreak 初值为 139.81 MHz、offset 为 0；输出为设定值加 offset。
+  `set_freq` 保留 offset；`adjust_offset` 原子地累加 offset，返回更新后的输出频率。
+  未注册 COM 抛异常；普通参数必须有限且叠加输出为正。
+- WindFreak 故障影响 `get_freq` 和 `set_freq` 的返回值（0、−1 或 NaN）。
+  `set_freq` 先更新状态再返回故障值，网页始终显示真实内存状态。
+- DDS 三个 setter 的拒绝模式为 `False`、`{"ok": false}`、
+  `{"ok": true, "error": "hw_fault"}`；均不改状态、不增加设备版本。
+- 缺少 `set_amplitude` 在下一次 `get_ad9910_service()` 时生效；已取得的
+  子服务接口保持不变。AtomPilot 预检失败时，当前 profile 不会写入。
+  后续 setter 被拒绝时，之前已成功的写入保留。
+- 故障持续生效，直到手动关闭；仅影响 RPyC，网页管理仍可操作。
+  两个 RPyC 模拟入口均禁用 pickle。状态跨连接保留，`close()` 不清设备状态；
+  重启恢复初值（指定 `--config` 时 DDS 从该配置初始化）。普通日志记录模拟调用。
+- 模拟控制接口仅在 fake 模式注册。真实硬件模式保留原有行为。
+
+自动化脚本与网页共用 `GET /api/simulation` 和 `POST /api/simulation`。
+POST 支持部分更新，所有字段校验通过后才应用；故障选项为：
+
+```json
+{
+  "faults": {
+    "windfreak_reply": "normal",
+    "dds_reply": "false",
+    "missing_amplitude": false
+  },
+  "windfreak": {"com": "COM8", "setpoint_mhz": 139.81, "offset_mhz": 0.25}
+}
+```
+
+`windfreak_reply` 可选 `normal/zero/negative/nan`，`dds_reply` 可选
+`normal/false/ok_false/error`。通过原有 `GET /api/state` 检查 DDS 状态。
+模拟网页展示参数和当前故障，AtomPilot 的错误通过其自身界面、日志或测试结果观察。
+
+```powershell
+& .\.venv\Scripts\python.exe -m pytest control_service/tests/test_simulation.py -q
+```
+
+测试通过真实回环 RPyC（禁用 pickle）核对读写和故障，同时验证 HTTP 配置。
+若存在相邻 `orchestrator/src`，还会直接调用 AtomPilot `ControlAdapters` 验收；
+也可通过 `ATOMPILOT_SRC` 指定路径。缺少 AtomPilot 时该项明确跳过。
+
 ### 网页外观
 
 控制台采用哑光仪器面板样式，左侧集中显示设备选择、名称、当前 Profile、输出使能与时钟，

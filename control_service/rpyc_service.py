@@ -187,8 +187,9 @@ class AD9910RPyCService:
 class AD9910RPyCServer(rpyc.Service):
     """RPyC 服务入口：暴露 get_ad9910_service()，记录连接日志。"""
 
-    def __init__(self, hub: ControlHub) -> None:
+    def __init__(self, hub: ControlHub, simulation=None) -> None:
         self._hub = hub
+        self._simulation = simulation
 
     def on_connect(self, conn) -> None:
         peer = _get_peer(conn)
@@ -203,17 +204,25 @@ class AD9910RPyCServer(rpyc.Service):
         _log_peer("disconnected", peer)
 
     def exposed_get_ad9910_service(self) -> AD9910RPyCService:
-        return AD9910RPyCService(self._hub)
+        service = AD9910RPyCService(self._hub)
+        if self._simulation is not None:
+            from .simulation import wrap_dds
+            return wrap_dds(service, self._simulation)
+        return service
 
 
 def start_rpyc_server(hub: ControlHub, host: str = "0.0.0.0",
-                      port: int = 3251) -> ThreadedServer:
+                      port: int = 3251, simulation=None) -> ThreadedServer:
     """在独立线程启动 ThreadedServer，返回 server 对象（server.close() 可停止）。"""
+    config = dict(PROTOCOL_CONFIG)
+    if simulation is not None:
+        config["allow_pickle"] = False
+        config["allow_all_attrs"] = False
     server = ThreadedServer(
-        AD9910RPyCServer(hub),
+        AD9910RPyCServer(hub, simulation),
         hostname=host,
         port=port,
-        protocol_config=dict(PROTOCOL_CONFIG),
+        protocol_config=config,
     )
     thread = threading.Thread(target=server.start,
                               name="rpyc-thread", daemon=True)
