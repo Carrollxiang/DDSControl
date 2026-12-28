@@ -8,6 +8,9 @@ USB3106A.log
 /AD9957Code1.0.0/
 /hardware-review/
 
+# ---- 本地模拟服务配置 ----
+/.simulator-config/
+
 # ---- Python ----
 __pycache__/
 *.py[cod]

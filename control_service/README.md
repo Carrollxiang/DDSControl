@@ -43,12 +43,24 @@ python -m devices.generators.adiclockevals.control_service.app \
 
 完整交接说明见 [AtomPilot 模拟服务对接文档](docs/atompilot-simulator-integration.md)。
 
+Windows 可直接双击仓库根目录的 `start_simulator.cmd`，或从 PowerShell 运行
+`./start_simulator.ps1`。脚本使用根目录 `.venv/Scripts/python.exe`，固定启动 fake 模式，
+网页为 `http://127.0.0.1:18867/`、DDS 为 `18868`、WindFreak 为 `18861`。
+使用 Ctrl+C 停止。可通过参数指定 Python、端口、设备和 COM：
+
+配置默认保存在仓库根目录 `.simulator-config/`（已加入 Git 忽略规则），启动前检查目录可写。
+也可通过 `-ConfigDir` 指定其他可写目录。
+
+```powershell
+.\start_simulator.ps1 -PythonPath 'C:\Python311\python.exe' -WebPort 28867 -DdsPort 28868 -WindfreakPort 28861 -FakeDevices '0443,0422' -FakeComs 'COM8,COM9'
+```
+
 在当前独立仓库根目录（`DDSControl`）运行；fake 模式不需要 USB 驱动或 32 位 Python：
 
 ```powershell
 & .\.venv\Scripts\python.exe -m control_service.app `
     --device-manager fake --fake-devices 0443,0422 `
-    --config-dir "$env:TEMP\dds-sim-config" `
+    --config-dir .\.simulator-config `
     --web-host 127.0.0.1 --web-port 18867 `
     --rpyc-host 127.0.0.1 --rpyc-port 18868 `
     --windfreak-host 127.0.0.1 --windfreak-port 18861 --fake-coms COM8

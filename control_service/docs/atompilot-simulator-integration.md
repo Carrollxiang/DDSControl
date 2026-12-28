@@ -6,13 +6,20 @@
 
 ## 1. 启动与连接地址
 
+Windows 可双击仓库根目录的 `start_simulator.cmd`，或在 PowerShell 执行
+`./start_simulator.ps1`。默认使用仓库 `.venv`，地址与下述命令一致。
+脚本支持 `-PythonPath`、`-WebPort`、`-DdsPort`、`-WindfreakPort`、
+`-FakeDevices`、`-FakeComs` 和 `-ConfigDir` 参数。
+配置默认保存在仓库 `.simulator-config/`，不依赖系统临时目录，且已加入 Git 忽略规则。
+如果自定义目录不可写，启动脚本会提示改用 `-ConfigDir`。
+
 在 DDSControl 仓库根目录运行。已有 Python 虚拟环境需包含 `tornado`、`rpyc`，
 测试环境另外安装 `pytest`；fake 模式不需要硬件驱动和 32 位 Python。
 
 ```powershell
 & .\.venv\Scripts\python.exe -m control_service.app `
     --device-manager fake --fake-devices 0443,0422 `
-    --config-dir "$env:TEMP\dds-sim-config" `
+    --config-dir .\.simulator-config `
     --web-host 127.0.0.1 --web-port 18867 `
     --rpyc-host 127.0.0.1 --rpyc-port 18868 `
     --windfreak-host 127.0.0.1 --windfreak-port 18861 --fake-coms COM8
