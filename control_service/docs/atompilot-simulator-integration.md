@@ -20,28 +20,28 @@ Windows 可双击仓库根目录的 `start_simulator.cmd`，或在 PowerShell �
 & .\.venv\Scripts\python.exe -m control_service.app `
     --device-manager fake --fake-devices 0443,0422 `
     --config-dir .\.simulator-config `
-    --web-host 127.0.0.1 --web-port 18867 `
-    --rpyc-host 127.0.0.1 --rpyc-port 18868 `
-    --windfreak-host 127.0.0.1 --windfreak-port 18861 --fake-coms COM8
+    --web-host 127.0.0.1 --web-port 20012 `
+    --rpyc-host 127.0.0.1 --rpyc-port 20013 `
+    --windfreak-host 127.0.0.1 --windfreak-port 20011 --fake-coms COM8
 ```
 
 | 入口 | 上述命令的地址 | 用途 |
 |---|---|---|
-| 网页 / HTTP | `http://127.0.0.1:18867` | 修改参数、设置故障、检查状态 |
-| DDS RPyC | `127.0.0.1:18868` | AD9910 ID 为 `0x0443`、`0x0422`，profile 为 0–7 |
-| WindFreak RPyC | `127.0.0.1:18861` | 注册端口 `COM8`，可用 `--fake-coms COM8,COM9` 扩展 |
+| 网页 / HTTP | `http://127.0.0.1:20012` | 修改参数、设置故障、检查状态 |
+| DDS RPyC | `127.0.0.1:20013` | AD9910 ID 为 `0x0443`、`0x0422`，profile 为 0–7 |
+| WindFreak RPyC | `127.0.0.1:20011` | 注册端口 `COM8`，可用 `--fake-coms COM8,COM9` 扩展 |
 
 这里的端口由启动命令显式指定；程序裸启动的 DDS/Web 默认端口不同。
-DDS 的 `18868` 不提供 RWG 接口。联调计划只包含 `windfreak` 和 `dds`，
+DDS 的 `20013` 不提供 RWG 接口。联调计划只包含 `windfreak` 和 `dds`，
 不要混入反馈 worker 或 SBG/RWG 调用。本服务不模拟这两个域。
 
 AtomPilot 设备表中相关地址可写为：
 
 ```python
 devices = {
-    "windfreak_420": ("127.0.0.1", 18861, "COM8"),
-    "sim_dds_a": ("127.0.0.1", 18868, 0x0443, 1),
-    "sim_dds_b": ("127.0.0.1", 18868, 0x0422, 2),
+    "windfreak_420": ("127.0.0.1", 20011, "COM8"),
+    "sim_dds_a": ("127.0.0.1", 20013, 0x0443, 1),
+    "sim_dds_b": ("127.0.0.1", 20013, 0x0422, 2),
 }
 ```
 
@@ -93,12 +93,12 @@ from atompilot.adapters import ControlAdapters, ControlPlan
 from atompilot.adapters.plan import DdsTone, WindfreakPort, WindfreakTarget
 
 adapter = ControlAdapters(rpyc.connect)
-port = WindfreakPort("windfreak_420", ("127.0.0.1", 18861), "COM8")
+port = WindfreakPort("windfreak_420", ("127.0.0.1", 20011), "COM8")
 plan = ControlPlan(
     windfreak=(WindfreakTarget(port, 100.0, 0.1),),
     dds=(
-        DdsTone("sim_dds_a", ("127.0.0.1", 18868), 0x0443, 1, 125.5, 0.1, 0.0),
-        DdsTone("sim_dds_b", ("127.0.0.1", 18868), 0x0422, 2, 80.0, 0.0, 0.5),
+        DdsTone("sim_dds_a", ("127.0.0.1", 20013), 0x0443, 1, 125.5, 0.1, 0.0),
+        DdsTone("sim_dds_b", ("127.0.0.1", 20013), 0x0422, 2, 80.0, 0.0, 0.5),
     ),
 )
 print(adapter.apply_windfreak(plan))
@@ -129,7 +129,7 @@ import urllib.request
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def configure(payload):
     request = urllib.request.Request(
-        "http://127.0.0.1:18867/api/simulation",
+        "http://127.0.0.1:20012/api/simulation",
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST",
     )

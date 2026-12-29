@@ -2,9 +2,9 @@
 [CmdletBinding()]
 param(
     [string]$PythonPath = '',
-    [int]$WebPort = 18867,
-    [int]$DdsPort = 18868,
-    [int]$WindfreakPort = 18861,
+    [int]$WebPort = 20012,
+    [int]$DdsPort = 20013,
+    [int]$WindfreakPort = 20011,
     [string]$FakeDevices = '0443,0422',
     [string]$FakeComs = 'COM8',
     [string]$ConfigDir = ''
